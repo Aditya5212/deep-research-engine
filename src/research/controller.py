@@ -107,7 +107,7 @@ async def chat(request: ChatRequest) -> ChatResponse:
     """Send a message to the deep research agent.
 
     If the agent triggers a Human-in-the-Loop checkpoint (e.g., for
-    ``tavily_research``, ``tavily_extract``, or ``tavily_crawl``), the response
+    ``delegate_research_task``, ``tavily_extract``, or ``tavily_crawl``), the response
     will have ``interrupted=True`` and ``interrupts`` populated with the pending
     action requests.  Use ``POST /research/session/{thread_id}/resume`` to
     provide decisions and continue execution.

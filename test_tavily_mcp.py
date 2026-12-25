@@ -1,131 +1,113 @@
 """
-Quick test script for Tavily MCP Server
+Quick test script for the standalone Tavily MCP Server (HTTP).
 
-This script demonstrates how to use the Tavily MCP tools.
-Make sure to set TAVILY_API_KEY in your .env file before running.
+Make sure the MCP server is running and TAVILY_API_KEY is set in .env.
 """
 
 import asyncio
 import os
 from dotenv import load_dotenv
+from fastmcp import Client
 
-# Load environment variables
 load_dotenv()
 
-# Import the Tavily MCP tools
-from src.tavily_mcp_server import (
-    tavily_search,
-    tavily_extract,
-    tavily_status,
-    get_tavily_client
-)
+MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8001/mcp")
 
 
-def test_status():
-    """Test the Tavily API status."""
+def _print_header(title: str) -> None:
     print("=" * 60)
-    print("Testing Tavily Status")
+    print(title)
     print("=" * 60)
-    status = tavily_status()
-    print(status)
+
+
+def _print_error(result: dict) -> None:
+    if "error" in result:
+        print(f"❌ Error: {result['error']}")
+
+
+async def test_status(client: Client) -> None:
+    _print_header("Testing Tavily Status")
+    result = await client.read_resource("tavily://status")
+    print(result)
     print()
 
 
-def test_search():
-    """Test the Tavily search tool."""
-    print("=" * 60)
-    print("Testing Tavily Search")
-    print("=" * 60)
-    
+async def test_search(client: Client) -> None:
+    _print_header("Testing Tavily Search")
+
     if not os.getenv("TAVILY_API_KEY"):
         print("⚠️  TAVILY_API_KEY not set. Skipping search test.")
         return
-    
-    # Simple search
-    result = tavily_search(
-        query="Python programming language",
-        max_results=3,
-        search_depth="basic"
+
+    result = await client.call_tool(
+        "tavily_search",
+        {
+            "query": "Python programming language",
+            "max_results": 3,
+            "search_depth": "basic",
+        },
     )
-    
-    if "error" in result:
-        print(f"❌ Error: {result['error']}")
-    else:
-        print(f"✅ Search successful!")
-        print(f"   Query: {result.get('query', 'N/A')}")
-        print(f"   Results: {len(result.get('results', []))}")
-        if result.get('answer'):
-            print(f"   Answer: {result['answer'][:100]}...")
+
+    _print_error(result)
+    print(f"✅ Search OK | results={len(result.get('results', []))}")
+    if result.get("answer"):
+        print(f"   Answer: {result['answer'][:100]}...")
     print()
 
 
-def test_extract():
-    """Test the Tavily extract tool."""
-    print("=" * 60)
-    print("Testing Tavily Extract")
-    print("=" * 60)
-    
+async def test_extract(client: Client) -> None:
+    _print_header("Testing Tavily Extract")
+
     if not os.getenv("TAVILY_API_KEY"):
         print("⚠️  TAVILY_API_KEY not set. Skipping extract test.")
         return
-    
-    result = tavily_extract(
-        urls=["https://www.python.org/about/"],
-        format="markdown",
-        extract_depth="basic"
+
+    result = await client.call_tool(
+        "tavily_extract",
+        {
+            "urls": ["https://www.python.org/about/"],
+            "output_format": "markdown",
+            "extract_depth": "basic",
+        },
     )
-    
-    if "error" in result:
-        print(f"❌ Error: {result['error']}")
-    else:
-        print(f"✅ Extract successful!")
-        print(f"   URLs processed: {len(result.get('results', []))}")
+
+    _print_error(result)
+    print(f"✅ Extract OK | urls={len(result.get('results', []))}")
     print()
 
 
-async def test_research():
-    """Test the Tavily research tool."""
-    print("=" * 60)
-    print("Testing Tavily Research")
-    print("=" * 60)
-    
+async def test_research(client: Client) -> None:
+    _print_header("Testing Tavily Research")
+
     if not os.getenv("TAVILY_API_KEY"):
         print("⚠️  TAVILY_API_KEY not set. Skipping research test.")
         return
-    
-    from src.tavily_mcp_server import tavily_research
-    
-    result = await tavily_research(
-        input="What is FastMCP and how does it work?",
-        model="mini"
+
+    result = await client.call_tool(
+        "tavily_research",
+        {
+            "input": "What is FastMCP and how does it work?",
+            "model": "mini",
+        },
     )
-    
-    if "error" in result:
-        print(f"❌ Error: {result['error']}")
-    else:
-        print(f"✅ Research successful!")
-        if result.get('content'):
-            print(f"   Content length: {len(result['content'])} characters")
-            print(f"   Preview: {result['content'][:150]}...")
+
+    _print_error(result)
+    if result.get("content"):
+        print(f"✅ Research OK | content_len={len(result['content'])}")
+        print(f"   Preview: {result['content'][:150]}...")
     print()
 
 
-async def main():
-    """Run all tests."""
+async def main() -> None:
     print("\n🧪 Tavily MCP Server Test Suite\n")
-    
-    # Test status (works without API key)
-    test_status()
-    
-    # Test search (requires API key)
-    test_search()
-    
-    # Test extract (requires API key)
-    test_extract()
-    
-    # Test research (requires API key, async)
-    await test_research()
-    
+    print(f"MCP_SERVER_URL={MCP_SERVER_URL}\n")
+
+    async with Client(MCP_SERVER_URL) as client:
+        await test_status(client)
+        await test_search(client)
+        await test_extract(client)
+        await test_research(client)
+
     print("=" * 60)
     print("✅ Test suite completed!")
     print("=" * 60)

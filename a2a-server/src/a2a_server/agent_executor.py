@@ -17,8 +17,8 @@ from a2a.types import (
     Role,
     TextPart,
 )
-from agent import researcher_agent_context
-from src.app_logger import get_logger
+from a2a_server.agent import researcher_agent_context
+from a2a_server.app_logger import get_logger
 
 logger = get_logger("a2a.executor")
 

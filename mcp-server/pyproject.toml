@@ -12,8 +12,8 @@ dependencies = [
 ]
 
 [project.scripts]
-# Run with: uv run start
-start = "main:run_server"
+# Run with: uv run mcp-start
+mcp-start = "main:run_server"
 
 [build-system]
 requires = ["hatchling"]

@@ -1,5 +1,7 @@
 # MCP Client Approach: Old vs New
 
+> **Note (Historical):** This document describes an earlier single-process phase where the Tavily MCP server ran inside the main FastAPI app using `FastMCPClient(tavily_mcp)`. The project has since been refactored into a **3-server architecture** where `mcp-server/` runs as a standalone Streamable HTTP service (`http://localhost:8001/mcp`) and both the orchestrator and `a2a-server` connect to it via `FastMCPClient(MCP_SERVER_URL)` (reusing a single persistent HTTP session).
+
 ## Summary
 
 The agent originally connected to the Tavily MCP server using an HTTP-based client

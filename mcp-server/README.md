@@ -36,7 +36,7 @@ LOG_LEVEL=INFO   # optional: DEBUG for verbose output
 ## Running the server
 
 ```bash
-uv run start
+uv run mcp-start
 ```
 
 The server starts on **`http://0.0.0.0:8001`**.  

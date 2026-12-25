@@ -1,24 +1,20 @@
-import os
-import logging
 import traceback
-from dotenv import load_dotenv
-from langchain_openai import ChatOpenAI
+from contextlib import asynccontextmanager
+from datetime import datetime, UTC
+from typing import AsyncGenerator
+
+from fastmcp import Client as FastMCPClient
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
-from typing import AsyncGenerator
-from contextlib import asynccontextmanager
-
-from datetime import datetime, UTC
-from config import settings
-from src.app_logger import get_logger
-from fastmcp import Client as FastMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
-from src.research.checkpointer import get_checkpointer
+from langchain_openai import ChatOpenAI
 
-load_dotenv()
+from a2a_server.app_logger import get_logger
+from a2a_server.checkpointer import get_checkpointer
+from a2a_server.config import settings
 
 # Standalone MCP server URL — set MCP_SERVER_URL in .env to override.
-MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8001/mcp")
+MCP_SERVER_URL = settings.mcp_server_url
 
 
 logger = get_logger("a2a.agent")
@@ -59,7 +55,7 @@ async def get_researcher_agent(domain: str = "general"):
     """Build a LangChain v1 researcher agent for a given domain."""
     model = ChatOpenAI(
         model="moonshotai/kimi-k2-instruct",
-        api_key=os.getenv("NVIDIA_API_KEY"),
+        api_key=settings.nvidia_api_key or None,
         base_url="https://integrate.api.nvidia.com/v1",
         temperature=0.6,
         top_p=0.9,
@@ -162,3 +158,19 @@ async def researcher_agent_context(domain: str = "general") -> AsyncGenerator:
         yield agent
     finally:
         logger.info("[CTX] Exiting researcher_agent_context for domain=%s", domain)
+
+
+async def close_agent() -> None:
+    """Close the FastMCP client session if it was initialized."""
+    global _fastmcp_client
+    if _fastmcp_client is None:
+        return
+    try:
+        await _fastmcp_client.__aexit__(None, None, None)
+        logger.info("[MCP] FastMCPClient closed")
+    except Exception as exc:
+        logger.warning(
+            "[MCP] FastMCPClient close failed: %s: %s", type(exc).__name__, exc
+        )
+    finally:
+        _fastmcp_client = None

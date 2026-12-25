@@ -30,6 +30,7 @@ class RunMetadataCollector(BaseCallbackHandler):
         super().__init__()
         self._t0 = time.perf_counter()
         self._tool_starts: dict[str, float] = {}
+        self._tool_entries: dict[str, dict[str, Any]] = {}
         self.tool_calls: list[dict[str, Any]] = []
         self.input_tokens: int = 0
         self.output_tokens: int = 0
@@ -59,26 +60,30 @@ class RunMetadataCollector(BaseCallbackHandler):
 
     def on_tool_start(self, serialized: dict, input_str: str, *, run_id: UUID, **kwargs: Any) -> None:
         key = str(run_id)
-        self._tool_starts[key] = time.perf_counter()
-        self.tool_calls.append({
+        entry: dict[str, Any] = {
             "name": serialized.get("name", "unknown"),
             "input": str(input_str)[:500],
             "elapsed_s": None,
             "error": None,
-        })
+        }
+        self._tool_starts[key] = time.perf_counter()
+        self._tool_entries[key] = entry
+        self.tool_calls.append(entry)
 
     def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:
         key = str(run_id)
         t0 = self._tool_starts.pop(key, None)
-        if self.tool_calls:
-            self.tool_calls[-1]["elapsed_s"] = round(time.perf_counter() - t0, 3) if t0 else None
+        entry = self._tool_entries.pop(key, None)
+        if entry is not None:
+            entry["elapsed_s"] = round(time.perf_counter() - t0, 3) if t0 is not None else None
 
     def on_tool_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         key = str(run_id)
         t0 = self._tool_starts.pop(key, None)
-        if self.tool_calls:
-            self.tool_calls[-1]["error"] = str(error)
-            self.tool_calls[-1]["elapsed_s"] = round(time.perf_counter() - t0, 3) if t0 else None
+        entry = self._tool_entries.pop(key, None)
+        if entry is not None:
+            entry["error"] = str(error)
+            entry["elapsed_s"] = round(time.perf_counter() - t0, 3) if t0 is not None else None
 
     # ── Export ─────────────────────────────────────────────────────────────────
 

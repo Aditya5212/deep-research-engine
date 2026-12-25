@@ -1,39 +1,46 @@
 """
-Standalone Tavily MCP Server
+Tavily MCP Client Helper (HTTP)
 
-This script runs the Tavily MCP server as a standalone MCP server using stdio transport.
-Use this for testing or integrating with MCP clients like Claude Desktop.
+This script talks to the standalone MCP server over HTTP and can list tools.
 
 Usage:
-    python run_tavily_mcp.py
+    python run_tavily_mcp.py --list-tools
 """
 
+import asyncio
+import os
 import sys
-from src.tavily_mcp_server import mcp
+
+from dotenv import load_dotenv
+from fastmcp import Client
+
+load_dotenv()
+
+MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8001/mcp")
+
+
+async def list_tools() -> None:
+    async with Client(MCP_SERVER_URL) as client:
+        tools = await client.list_tools()
+        names = []
+        for tool in tools:
+            if isinstance(tool, dict):
+                names.append(tool.get("name"))
+            else:
+                names.append(getattr(tool, "name", None))
+        print("Available Tavily MCP Tools:")
+        for name in names:
+            print(f"- {name}")
+
+
+def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "--list-tools":
+        asyncio.run(list_tools())
+        return
+
+    print("Usage: python run_tavily_mcp.py --list-tools")
+    print(f"MCP_SERVER_URL={MCP_SERVER_URL}")
+
 
 if __name__ == "__main__":
-    # Check if user wants to list tools
-    if len(sys.argv) > 1 and sys.argv[1] == "--list-tools":
-        print("Available Tavily MCP Tools:")
-        print("\n1. tavily_search")
-        print("   - Search the web for current information")
-        print("   - Parameters: query (required), search_depth, topic, time_range, etc.")
-        print("\n2. tavily_extract")
-        print("   - Extract content from URLs")
-        print("   - Parameters: urls (required), extract_depth, format, etc.")
-        print("\n3. tavily_crawl")
-        print("   - Crawl websites with configurable depth")
-        print("   - Parameters: url (required), max_depth, max_breadth, etc.")
-        print("\n4. tavily_map")
-        print("   - Map website structure")
-        print("   - Parameters: url (required), max_depth, max_breadth, etc.")
-        print("\n5. tavily_research")
-        print("   - Perform comprehensive research")
-        print("   - Parameters: input (required), model")
-        print("\nResources:")
-        print("   - tavily://status: Check API configuration")
-        sys.exit(0)
-    
-    # Run the MCP server
-    print("Starting Tavily MCP Server...", file=sys.stderr)
-    mcp.run()
+    main()

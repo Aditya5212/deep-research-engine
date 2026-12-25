@@ -73,7 +73,7 @@ POSTGRES_DB=deep_research
 POSTGRES_HOST=localhost
 POSTGRES_PORT=5432
 
-AGENT_URL=http://localhost:8000/agent/
+AGENT_URL=http://localhost:8002/agent/
 MCP_SERVER_URL=http://localhost:8001/mcp
 ```
 
@@ -103,7 +103,7 @@ docker compose up -d
 ### Start MCP server
 ```bash
 cd mcp-server
-uv run start
+uv run mcp-start
 ```
 
 ### Start main orchestrator
@@ -113,14 +113,20 @@ uv run uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 ### A2A server
-For local dev, the A2A endpoint is mounted by the main orchestrator at:
+Start the A2A server separately (recommended and now required):
+
+```bash
+cd a2a-server
+uv run a2a-start
+```
+
+The A2A endpoint will be available at:
 
 ```
-http://localhost:8000/agent
+http://localhost:8002/agent
 ```
 
-If running A2A separately (recommended for production), start it on its own host/port
-and set `AGENT_URL` in `.env` to that URL. The A2A server should expose `/agent`.
+Make sure `AGENT_URL` in `.env` points to that URL.
 
 ---
 

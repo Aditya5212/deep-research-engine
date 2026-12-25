@@ -1,3 +1,4 @@
+import os
 import traceback
 import uuid
 from datetime import datetime, UTC
@@ -29,7 +30,7 @@ class DelegateResearchInput(BaseModel):
     context_id: str | None = None  # None = fresh thread; existing id = continue that thread
 
 
-RESEARCH_AGENT_URL = "http://localhost:8000/agent/"  # your mounted A2A server
+RESEARCH_AGENT_URL = os.getenv("AGENT_URL", "http://localhost:8002/agent/")
 
 @tool("delegate_research_task", args_schema=DelegateResearchInput, return_direct=False)
 async def delegate_research_task(

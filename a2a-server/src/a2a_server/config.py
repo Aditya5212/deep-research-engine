@@ -1,18 +1,31 @@
 import logging
-from pydantic_settings import BaseSettings
+from dotenv import load_dotenv
 from pydantic import computed_field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Load .env from the current directory or parent workspace root before reading settings.
+load_dotenv()
+
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     # Google / Gemini
     google_api_key: str = ""
+
+    # NVIDIA NIM
+    nvidia_api_key: str = ""
 
     # Tavily (passed through to MCP server)
     tavily_api_key: str = ""
 
+    # Standalone MCP server URL
+    mcp_server_url: str = "http://localhost:8001/mcp"
+
     # Server
     host: str = "0.0.0.0"
-    port: int = 10001
-    agent_url: str = "http://localhost:8000/agent/"
+    port: int = 8002
+    agent_url: str = "http://localhost:8002/agent/"
 
     # Postgres — individual vars matching root .env & docker-compose
     postgres_user: str = "postgres"
@@ -32,9 +45,6 @@ class Settings(BaseSettings):
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
 
 settings = Settings()
 
