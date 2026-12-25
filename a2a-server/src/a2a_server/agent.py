@@ -3,10 +3,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, UTC
 from typing import AsyncGenerator
 
-from fastmcp import Client as FastMCPClient
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
-from langchain_mcp_adapters.tools import load_mcp_tools
+from langchain.mcp import MCPAdapter
 from langchain_openai import ChatOpenAI
 
 from a2a_server.app_logger import get_logger
@@ -32,8 +31,8 @@ DOMAIN_PROMPTS = {
     "general": "You are a deep research analyst. Gather information from multiple authoritative sources, cross-validate claims, and identify gaps.",
 }
 
-# Optional FastMCP initialization
-_fastmcp_client = None
+# Singleton native LangChain MCPAdapter (backed by FastMCP 4)
+_mcp_adapter: MCPAdapter | None = None
 
 
 # --- AgentMiddleware for logging tool calls (module-level) ---
@@ -81,27 +80,25 @@ Always return structured output:
 }}
 """
 
-    global _fastmcp_client
-    if _fastmcp_client is None:
-        logger.info("[MCP] No active client — connecting to %s", MCP_SERVER_URL)
+    global _mcp_adapter
+    if _mcp_adapter is None:
+        logger.info("[MCP] No active adapter — connecting to %s", MCP_SERVER_URL)
         try:
-            _fastmcp_client = FastMCPClient(MCP_SERVER_URL)
-            await _fastmcp_client.__aenter__()
-            logger.info("[MCP] FastMCPClient connected to standalone MCP server")
+            _mcp_adapter = MCPAdapter(MCP_SERVER_URL)
+            await _mcp_adapter.__aenter__()
+            logger.info("[MCP] MCPAdapter connected to standalone MCP server")
         except Exception as exc:
-            _fastmcp_client = None
+            _mcp_adapter = None
             logger.error(
-                "[MCP] FastMCPClient initialization failed: %s: %s\n%s",
+                "[MCP] MCPAdapter initialization failed: %s: %s\n%s",
                 type(exc).__name__, exc, traceback.format_exc(),
             )
             raise RuntimeError(f"MCP server initialization failed: {exc}") from exc
     else:
-        logger.debug("[MCP] Reusing existing FastMCPClient session")
+        logger.debug("[MCP] Reusing existing MCPAdapter session")
 
-    # Pass the underlying MCP ClientSession — load_mcp_tools expects ClientSession,
-    # not the FastMCP Client wrapper. FastMCP Client.session is the raw MCP session.
     try:
-        tools = await load_mcp_tools(_fastmcp_client.session)
+        tools = await _mcp_adapter.list_tools()
         logger.info(
             "[MCP] Loaded %d tools from Tavily MCP server: %s",
             len(tools),
@@ -109,7 +106,7 @@ Always return structured output:
         )
     except Exception as exc:
         logger.error(
-            "[MCP] load_mcp_tools failed: %s: %s\n%s",
+            "[MCP] list_tools failed: %s: %s\n%s",
             type(exc).__name__, exc, traceback.format_exc(),
         )
         raise RuntimeError(f"Failed to load MCP tools: {exc}") from exc
@@ -161,16 +158,16 @@ async def researcher_agent_context(domain: str = "general") -> AsyncGenerator:
 
 
 async def close_agent() -> None:
-    """Close the FastMCP client session if it was initialized."""
-    global _fastmcp_client
-    if _fastmcp_client is None:
+    """Close the MCPAdapter session if it was initialized."""
+    global _mcp_adapter
+    if _mcp_adapter is None:
         return
     try:
-        await _fastmcp_client.__aexit__(None, None, None)
-        logger.info("[MCP] FastMCPClient closed")
+        await _mcp_adapter.__aexit__(None, None, None)
+        logger.info("[MCP] MCPAdapter closed")
     except Exception as exc:
         logger.warning(
-            "[MCP] FastMCPClient close failed: %s: %s", type(exc).__name__, exc
+            "[MCP] MCPAdapter close failed: %s: %s", type(exc).__name__, exc
         )
     finally:
-        _fastmcp_client = None
+        _mcp_adapter = None

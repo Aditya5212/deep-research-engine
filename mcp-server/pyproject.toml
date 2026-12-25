@@ -5,10 +5,10 @@ description = "Standalone Tavily MCP server with Streamable HTTP transport"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastmcp>=3.1.0",
-    "python-dotenv>=1.2.1",
-    "tavily-python>=0.7.22",
-    "uvicorn[standard]>=0.41.0",
+    "fastmcp>=4.2.11",
+    "python-dotenv>=1.2.4",
+    "tavily-python>=0.8.5",
+    "uvicorn[standard]>=0.58.0",
 ]
 
 [project.scripts]

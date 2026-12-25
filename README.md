@@ -110,6 +110,8 @@ uv run mcp-start
 ```bash
 cd ..
 uv run uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+# On Windows without --reload (so psycopg async uses SelectorEventLoop):
+uv run python main.py
 ```
 
 ### A2A server

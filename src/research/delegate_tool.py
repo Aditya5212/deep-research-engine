@@ -1,3 +1,4 @@
+import json
 import os
 import traceback
 import uuid
@@ -5,19 +6,16 @@ from datetime import datetime, UTC
 from typing import Annotated
 
 import httpx
-from a2a.client.client_factory import ClientFactory
-from a2a.client.client import ClientConfig
-from a2a.types import (
-    Message,
-    Role,
-    Part,
-    TextPart,
-    TaskArtifactUpdateEvent,
-)
-from langchain_core.tools import tool
+from a2a.client import ClientConfig, create_client
+from a2a.helpers.proto_helpers import get_data_parts, new_text_part
+from a2a.types import Message, Role, SendMessageRequest
+from google.protobuf.struct_pb2 import Struct
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 from pydantic import BaseModel
+
 from src.app_logger import get_logger
 from src.research.state import ResearchAgentState
 
@@ -32,11 +30,29 @@ class DelegateResearchInput(BaseModel):
 
 RESEARCH_AGENT_URL = os.getenv("AGENT_URL", "http://localhost:8002/agent/")
 
+
+def _tool_command(
+    tool_call_id: str,
+    result_payload: dict,
+    state_update: dict | None = None,
+) -> Command:
+    """Build a LangGraph Command that updates state and attaches the ToolMessage."""
+    update = dict(state_update or {})
+    update["messages"] = [
+        ToolMessage(
+            content=json.dumps(result_payload),
+            tool_call_id=tool_call_id,
+        )
+    ]
+    return Command(update=update)
+
+
 @tool("delegate_research_task", args_schema=DelegateResearchInput, return_direct=False)
 async def delegate_research_task(
     sub_question: str,
     domain: str,
     state: Annotated[ResearchAgentState, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
     context_id: str | None = None,
 ) -> Command:
     """
@@ -72,16 +88,16 @@ async def delegate_research_task(
         async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as httpx_client:
             # ── Connect to A2A server ──────────────────────────────────────────
             try:
-                client = await ClientFactory.connect(
+                client = await create_client(
                     agent=RESEARCH_AGENT_URL,
                     client_config=ClientConfig(httpx_client=httpx_client),
                 )
             except Exception as exc:
                 logger.error(
-                    "[DELEGATE] ClientFactory.connect failed | domain=%s | %s: %s\n%s",
+                    "[DELEGATE] create_client failed | domain=%s | %s: %s\n%s",
                     domain, type(exc).__name__, exc, traceback.format_exc(),
                 )
-                return Command(update={}, result={
+                return _tool_command(tool_call_id, {
                     "error": type(exc).__name__,
                     "message": f"Failed to connect to A2A research agent: {exc}",
                     "findings": "",
@@ -93,12 +109,18 @@ async def delegate_research_task(
                 })
 
             message = Message(
-                role=Role.user,
+                role=Role.ROLE_USER,
                 message_id=uuid.uuid4().hex,
                 # task_id intentionally omitted — A2A SDK generates a fresh one per request.
                 # context_id is the stable thread identifier chosen by the orchestrator.
                 context_id=resolved_context_id,
-                parts=[Part(root=TextPart(text=sub_question))],
+                parts=[new_text_part(sub_question)],
+            )
+            request_metadata = Struct()
+            request_metadata.update({"domain": domain})
+            request = SendMessageRequest(
+                message=message,
+                metadata=request_metadata,
             )
 
             returned_task_id: str = ""
@@ -106,25 +128,32 @@ async def delegate_research_task(
 
             # ── Stream events from A2A server ──────────────────────────────────
             try:
-                async for event in client.send_message(
-                    message,
-                    request_metadata={"domain": domain},
-                ):
-                    if isinstance(event, tuple):
-                        task_obj, update = event
-                        if getattr(task_obj, "id", None):
-                            returned_task_id = task_obj.id
-                        if isinstance(update, TaskArtifactUpdateEvent):
-                            for part in update.artifact.parts or []:
-                                p = part.root if hasattr(part, "root") else part
-                                if hasattr(p, "data"):
-                                    artifacts.append(p.data)
+                async for event in client.send_message(request):
+                    payload_type = event.WhichOneof("payload")
+                    if payload_type == "task":
+                        if event.task.id:
+                            returned_task_id = event.task.id
+                        for art in event.task.artifacts:
+                            artifacts.extend(
+                                d for d in get_data_parts(art.parts) if isinstance(d, dict)
+                            )
+                    elif payload_type == "artifact_update":
+                        if event.artifact_update.task_id:
+                            returned_task_id = event.artifact_update.task_id
+                        artifacts.extend(
+                            d
+                            for d in get_data_parts(event.artifact_update.artifact.parts)
+                            if isinstance(d, dict)
+                        )
+                    elif payload_type == "status_update":
+                        if event.status_update.task_id:
+                            returned_task_id = event.status_update.task_id
             except Exception as exc:
                 logger.error(
                     "[DELEGATE] send_message failed | domain=%s | context_id=%s | %s: %s\n%s",
                     domain, resolved_context_id, type(exc).__name__, exc, traceback.format_exc(),
                 )
-                return Command(update={}, result={
+                return _tool_command(tool_call_id, {
                     "error": type(exc).__name__,
                     "message": f"A2A agent communication error: {exc}",
                     "findings": "",
@@ -154,8 +183,8 @@ async def delegate_research_task(
 
             # ── Persist delegation record into graph state ──────────────────────
             # Command(update=...) is applied atomically by LangGraph's ToolNode
-            # before the ToolMessage is added to messages — the orchestrator sees
-            # the updated delegated_tasks on its very next step.
+            # along with the ToolMessage — the orchestrator sees the updated
+            # delegated_tasks on its very next step.
             state_update = {
                 "delegated_tasks": {
                     task_key: {
@@ -171,14 +200,14 @@ async def delegate_research_task(
                 "[DELEGATE] Persisting task | task_id=%s | domain=%s | context_id=%s | confidence=%s",
                 task_key, domain, resolved_context_id, merged.get("confidence", "low"),
             )
-            return Command(update=state_update, result=result_payload)
+            return _tool_command(tool_call_id, result_payload, state_update)
 
     except Exception as exc:
         logger.error(
             "[DELEGATE] Unexpected error | domain=%s | %s: %s\n%s",
             domain, type(exc).__name__, exc, traceback.format_exc(),
         )
-        return Command(update={}, result={
+        return _tool_command(tool_call_id, {
             "error": type(exc).__name__,
             "message": str(exc),
             "findings": "",

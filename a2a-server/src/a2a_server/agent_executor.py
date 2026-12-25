@@ -1,49 +1,31 @@
 import json
-import logging
 import time
 import traceback
 import uuid
+
+from a2a.helpers.proto_helpers import (
+    MessageToDict,
+    new_data_artifact_update_event,
+    new_task,
+    new_text_status_update_event,
+)
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
-from a2a.types import (
-    TaskStatusUpdateEvent,
-    TaskArtifactUpdateEvent,
-    TaskStatus,
-    TaskState,
-    Artifact,
-    DataPart,
-    Part,
-    Message,
-    Role,
-    TextPart,
-)
+from a2a.types import TaskState
+
 from a2a_server.agent import researcher_agent_context
 from a2a_server.app_logger import get_logger
 
 logger = get_logger("a2a.executor")
 
 
-def _status_event(
-    task_id: str,
-    context_id: str,
-    state: TaskState,
-    text: str,
-    final: bool = False,
-) -> TaskStatusUpdateEvent:
-    """Build a correctly-typed TaskStatusUpdateEvent."""
-    return TaskStatusUpdateEvent(
-        task_id=task_id,
-        context_id=context_id,
-        final=final,
-        status=TaskStatus(
-            state=state,
-            message=Message(
-                role=Role.agent,
-                message_id=uuid.uuid4().hex,
-                parts=[Part(root=TextPart(text=text))],
-            ),
-        ),
-    )
+def _extract_metadata(raw_metadata) -> dict:
+    """Normalize A2A 1.0 protobuf Struct or dict metadata to a plain dict."""
+    if raw_metadata is None:
+        return {}
+    if isinstance(raw_metadata, dict):
+        return raw_metadata
+    return MessageToDict(raw_metadata)
 
 
 class ResearchAgentExecutor(AgentExecutor):
@@ -56,7 +38,7 @@ class ResearchAgentExecutor(AgentExecutor):
         task_id = context.task_id or str(uuid.uuid4())
         context_id = context.context_id or str(uuid.uuid4())
         user_message = context.get_user_input()
-        metadata = context.metadata or {}
+        metadata = _extract_metadata(context.metadata)
         domain = metadata.get("domain", "general")
         sub_question = user_message
 
@@ -65,11 +47,27 @@ class ResearchAgentExecutor(AgentExecutor):
             task_id, domain, sub_question,
         )
 
+        # ── Enqueue: initial Task (required in A2A 1.0 before status/artifact events) ──
+        if context.current_task is None:
+            history = [context.message] if context.message else None
+            await event_queue.enqueue_event(
+                new_task(
+                    task_id=task_id,
+                    context_id=context_id,
+                    state=TaskState.TASK_STATE_SUBMITTED,
+                    history=history,
+                )
+            )
+
         # ── Enqueue: task started ──────────────────────────────────────────────
-        logger.debug("[TASK:%s] Enqueuing TaskState.working (started)", task_id)
+        logger.debug("[TASK:%s] Enqueuing TASK_STATE_WORKING (started)", task_id)
         await event_queue.enqueue_event(
-            _status_event(task_id, context_id, TaskState.working,
-                          f"[{domain}] Starting research: '{sub_question}'")
+            new_text_status_update_event(
+                task_id,
+                context_id,
+                TaskState.TASK_STATE_WORKING,
+                f"[{domain}] Starting research: '{sub_question}'",
+            )
         )
 
         findings = None
@@ -77,27 +75,7 @@ class ResearchAgentExecutor(AgentExecutor):
 
         # ── Agent: non-streaming ainvoke (JSON-RPC, message/send) ─────────────
         # Streaming is intentionally disabled here. The agent runs to completion
-        # and returns a single response. Enable streaming later via astream()
-        # when the client uses message/stream (SSE).
-        #
-        # -- STREAMING (commented out, re-enable for message/stream support) --
-        # async for chunk in agent.astream(
-        #     {"messages": [{"role": "user", "content": sub_question}]},
-        #     stream_mode="updates",
-        # ):
-        #     agent_msgs = chunk.get("agent", {}).get("messages", [])
-        #     for msg in agent_msgs:
-        #         if getattr(msg, "tool_calls", None):
-        #             for tc in msg.tool_calls:
-        #                 tool_name = tc.get("name", "?")
-        #                 tool_query = tc.get("args", {}).get("query", "")
-        #                 await event_queue.enqueue_event(
-        #                     _status_event(task_id, context_id, TaskState.working,
-        #                                   f"[{domain}] Tool: {tool_name} | {tool_query}")
-        #                 )
-        #         elif getattr(msg, "content", None):
-        #             findings = msg.content
-        # -----------------------------------------------------------------------
+        # and returns a single structured response artifact.
 
         try:
             logger.info("[TASK:%s] Opening researcher_agent_context domain=%s", task_id, domain)
@@ -146,25 +124,24 @@ class ResearchAgentExecutor(AgentExecutor):
             artifact_id = uuid.uuid4().hex
             logger.info("[TASK:%s] Enqueuing TaskArtifactUpdateEvent (artifact_id=%s)", task_id, artifact_id)
             await event_queue.enqueue_event(
-                TaskArtifactUpdateEvent(
+                new_data_artifact_update_event(
                     task_id=task_id,
                     context_id=context_id,
-                    artifact=Artifact(
-                        artifact_id=artifact_id,
-                        name="research_findings",
-                        parts=[Part(root=DataPart(data=parsed))],
-                    ),
+                    name="research_findings",
+                    data=parsed,
                     last_chunk=True,
+                    artifact_id=artifact_id,
                 )
             )
 
             # ── Enqueue: completed ─────────────────────────────────────────────
-            logger.info("[TASK:%s] Enqueuing TaskState.completed", task_id)
+            logger.info("[TASK:%s] Enqueuing TASK_STATE_COMPLETED", task_id)
             await event_queue.enqueue_event(
-                _status_event(
-                    task_id, context_id, TaskState.completed,
+                new_text_status_update_event(
+                    task_id,
+                    context_id,
+                    TaskState.TASK_STATE_COMPLETED,
                     f"[{domain}] Complete | {elapsed:.2f}s",
-                    final=True,
                 )
             )
             logger.info("[TASK:%s] <<< Execute finished", task_id)
@@ -179,15 +156,16 @@ class ResearchAgentExecutor(AgentExecutor):
             )
             try:
                 await event_queue.enqueue_event(
-                    _status_event(
-                        task_id, context_id, TaskState.failed,
+                    new_text_status_update_event(
+                        task_id,
+                        context_id,
+                        TaskState.TASK_STATE_FAILED,
                         json.dumps({
                             "error": type(exc).__name__,
                             "message": str(exc),
                             "domain": domain,
                             "elapsed_s": round(elapsed, 2),
                         }),
-                        final=True,
                     )
                 )
             except Exception as eq_exc:
@@ -200,7 +178,11 @@ class ResearchAgentExecutor(AgentExecutor):
         context_id = context.context_id or "unknown"
         logger.warning("[TASK:%s] Cancel requested", task_id)
         await event_queue.enqueue_event(
-            _status_event(task_id, context_id, TaskState.canceled,
-                          "Research task canceled", final=True)
+            new_text_status_update_event(
+                task_id,
+                context_id,
+                TaskState.TASK_STATE_CANCELED,
+                "Research task canceled",
+            )
         )
-        logger.info("[TASK:%s] Enqueued TaskState.canceled", task_id)
+        logger.info("[TASK:%s] Enqueued TASK_STATE_CANCELED", task_id)

@@ -29,3 +29,26 @@ def health():
     return {"status": "ok"}
 
 
+def run_server() -> None:
+    """Run the orchestrator server with a psycopg-compatible event loop on Windows."""
+    import asyncio
+    import selectors
+    import sys
+
+    import uvicorn
+
+    if sys.platform == "win32":
+        config = uvicorn.Config(app, host="0.0.0.0", port=8000, reload=False, loop="none")
+        server = uvicorn.Server(config)
+        asyncio.run(
+            server.serve(),
+            loop_factory=lambda: asyncio.SelectorEventLoop(selectors.SelectSelector()),
+        )
+    else:
+        uvicorn.run(app, host="0.0.0.0", port=8000, reload=False)
+
+
+if __name__ == "__main__":
+    run_server()
+
+

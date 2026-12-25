@@ -5,12 +5,11 @@ from typing import Annotated, AsyncGenerator
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langchain.mcp import MCPAdapter
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
 from dotenv import load_dotenv
-from fastmcp import Client as FastMCPClient
 from langchain_openai import ChatOpenAI
-from langchain_mcp_adapters.tools import load_mcp_tools
 
 from src.research.checkpointer import get_checkpointer
 from src.research.state import ResearchAgentState
@@ -22,7 +21,7 @@ load_dotenv()
 MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://localhost:8001/mcp")
 
 _base_agent = None
-_fastmcp_client: FastMCPClient | None = None
+_mcp_adapter: MCPAdapter | None = None
 _agent_lock = asyncio.Lock()
 
 
@@ -114,7 +113,7 @@ HITL_INTERRUPT_ON: dict[str, bool | InterruptOnConfig] = {
 
 
 async def _build_agent(checkpointer):
-    global _fastmcp_client
+    global _mcp_adapter
 
     # Previous Google Gemini config (commented out for NVIDIA switch)
     # chat_model = init_chat_model(
@@ -145,12 +144,11 @@ async def _build_agent(checkpointer):
         max_completion_tokens=16384,
     )
 
-    # HTTP FastMCP client — connects to the standalone mcp-server (:8001).
-    # The client is reentrant (reference-counted), so the single open session
-    # is reused across all agent invocations.
-    _fastmcp_client = FastMCPClient(MCP_SERVER_URL)
-    await _fastmcp_client.__aenter__()
-    tools = await load_mcp_tools(_fastmcp_client.session)
+    # HTTP MCP adapter (native langchain.mcp backed by FastMCP 4) — connects to
+    # the standalone mcp-server (:8001) and keeps one persistent session open.
+    _mcp_adapter = MCPAdapter(MCP_SERVER_URL)
+    await _mcp_adapter.__aenter__()
+    tools = await _mcp_adapter.list_tools()
     # tavily_research is a high-level Tavily AI report — excluded because:
     # 1. Its schema (input/model/stream) conflicts with how the LLM expects search tools to work
     # 2. The agent does its own multi-step research using tavily_search directly
@@ -180,11 +178,11 @@ async def get_base_agent():
 
 
 async def close_agent():
-    """Reset the agent and MCP client singletons."""
-    global _base_agent, _fastmcp_client
-    if _fastmcp_client is not None:
-        await _fastmcp_client.__aexit__(None, None, None)
-        _fastmcp_client = None
+    """Reset the agent and MCP adapter singletons."""
+    global _base_agent, _mcp_adapter
+    if _mcp_adapter is not None:
+        await _mcp_adapter.__aexit__(None, None, None)
+        _mcp_adapter = None
     _base_agent = None
 
 
