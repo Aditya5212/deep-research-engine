@@ -9,7 +9,7 @@ Living guide for humans and coding agents working on this repository. Updated at
    - `supervised`: HITL before every delegation and every sub-agent tool call.
    - `balanced` *(default)*: HITL before orchestrator delegation and before expensive/broad sub-agent tools (`tavily_extract`, `tavily_crawl`, `tavily_research`). Free knowledge MCPs and `tavily_search` auto-run within budget.
    - `autonomous`: Auto-approves delegations and tools within `max_tool_calls`; pauses only for `tavily_crawl` / `tavily_research`.
-3. **Kafka Event Streaming (`research.events`)**: Orchestrator (`src/core/events.py`) and A2A sub-agents (`a2a-server/src/a2a_server/events.py`) publish typed `ResearchEvent` payloads keyed by the orchestrator's `thread_id`. Orchestrator serves SSE on `GET /research/session/{thread_id}/stream` (plus polling `GET /research/session/{thread_id}/events`) with graceful in-memory fallback when Kafka is unavailable.
+3. **Kafka Event Streaming (`research.events` + `research.events.dlq`)**: Orchestrator (`src/core/events.py`) and A2A sub-agents (`a2a-server/src/a2a_server/events.py`) publish typed `ResearchEvent` payloads keyed by the orchestrator's `thread_id`. This bus is for **decoupled event streaming/observability** (task dispatch and HITL resume run over A2A 1.0 HTTP/JSON-RPC, not Kafka). Orchestrator consumes via a single shared consumer, serves SSE on `GET /research/session/{thread_id}/stream` (plus polling `GET /research/session/{thread_id}/events`) with in-memory fallback when Kafka is down, and routes malformed or failed events to `research.events.dlq` (inspectable via `GET /research/dlq` and A2A `GET /events/dlq`).
 4. **Read-Only Knowledge MCPs Only**: New MCP providers (`arXiv`, `GitHub`, `SEC EDGAR`) must expose **free, read-only knowledge search** tools only — no write, PR, issue, or account-management actions.
 5. **Windows `psycopg` Event Loop Rule**: On Windows without `--reload`, `uvicorn 0.58+` defaults to `ProactorEventLoop`, which breaks `psycopg` async pooling. Always start via `uv run python main.py` / `uv run a2a-start` (which select `SelectorEventLoop` on `win32`) or pass `--reload`.
 6. **Zero Secret Exposure**: Never hardcode or commit API keys; keep `.env` files ignored and document all env vars in `.env.example`.
@@ -20,7 +20,7 @@ Living guide for humans and coding agents working on this repository. Updated at
 |---|---|---|
 | Core events & Kafka | `src/core/events.py` | `EventType`, `ResearchEvent`, `ResearchEventBus` (Kafka + local SSE fallback) |
 | Autonomy & policy | `src/core/policy.py` | `AutonomyLevel`, orchestrator interrupt rules |
-| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/sessions`, `/plugins/*`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
+| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/dlq`, `/sessions`, `/plugins/*`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
 | Launcher | `start_all.py` | Single cross-platform script launching MCP, A2A, Orchestrator, and Streamlit UI (`--with-docker`, `--no-ui`) |
 | Orchestrator service | `src/research/service.py` | Lifecycle events, unified orchestrator + sub-agent HITL resume, `RunMetadataCollector` |
 | Orchestrator agent | `src/research/agent.py` | Autonomy-cached DeepSeek agent (tools: `delegate_research_task`, `list_delegated_tasks`) |
@@ -30,6 +30,12 @@ Living guide for humans and coding agents working on this repository. Updated at
 | UI | `ui/` | Isolated pure-Python Streamlit HTTP client with live Kafka event timeline, MCP plugin toggles, Source Cards & `.md` export (`uv run --extra ui streamlit run ui/app.py`) |
 
 ## Checkpoint Log
+
+- **[Checkpoint 5 (in progress) — Kafka Resiliency: Step 1 Dead Letter Queue]** *(2026-12-26)*
+  - Added `DeadLetterEvent` envelope and `research.events.dlq` (`KAFKA_DLQ_TOPIC`) routing in `src/core/events.py` (`ResearchEventBus._handle_raw_message` / `_record_dlq`) and `a2a-server/src/a2a_server/events.py` (`SubagentEventPublisher._record_dlq`).
+  - Consumer decode/JSON/schema/null failures forward to `research.events.dlq` and buffer locally (`deque(maxlen=200)`) without crashing the consumer loop; publish serialization errors forward to the DLQ topic, while broker outages buffer locally to avoid double timeouts.
+  - Added `GET /research/dlq`, A2A `GET /events/dlq`, and DLQ status fields on `GET /research/policy` and A2A `GET /health`. Verified with 7 unit tests in `tests/test_kafka_dlq.py`.
+  - *Next:* Step 2 (idempotent consumers) → Step 3 (schema versioning / contract registry) → Phase 3 blueprint.
 
 - **[Checkpoint 4 — Phase 2 Technical Due Diligence Vertical]** *(2026-12-26)*
   - Added 3 free, keyless, read-only MCP plugins inside `mcp-server/src/tools/`: `packages_tools.py` (`/packages/mcp`: `pypi_get_package`, `npm_get_package`, `npm_search_packages`), `hackernews_tools.py` (`/hn/mcp`: `hn_search_stories`, `hn_get_comments`), and `osv_tools.py` (`/osv/mcp`: `osv_check_package`, `osv_get_vulnerability`).

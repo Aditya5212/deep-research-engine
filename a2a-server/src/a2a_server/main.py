@@ -132,7 +132,23 @@ def root():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "kafka_dlq_topic": event_publisher.dlq_topic,
+        "kafka_dlq_count": event_publisher.dlq_count,
+        "kafka_dlq_total": event_publisher.dlq_total,
+    }
+
+
+@app.get("/events/dlq")
+def events_dlq(limit: int = 50):
+    clamped = max(1, min(limit, 200))
+    return {
+        "dlq_topic": event_publisher.dlq_topic,
+        "count": event_publisher.dlq_count,
+        "total": event_publisher.dlq_total,
+        "events": event_publisher.get_dlq_events(limit=clamped),
+    }
 
 
 add_a2a_routes_to_fastapi(

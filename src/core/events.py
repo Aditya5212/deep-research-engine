@@ -11,7 +11,7 @@ from collections import deque
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from pydantic import BaseModel, Field
@@ -20,7 +20,20 @@ logger = logging.getLogger("deep_research_engine.events")
 
 DEFAULT_BOOTSTRAP = "localhost:9092"
 DEFAULT_TOPIC = "research.events"
+DEFAULT_DLQ_TOPIC = "research.events.dlq"
 _RECENT_BUFFER_SIZE = 200
+_DLQ_BUFFER_SIZE = 200
+_MAX_DLQ_PAYLOAD_CHARS = 8192
+
+
+def _truncate_payload(raw: bytes | str | None, max_chars: int = _MAX_DLQ_PAYLOAD_CHARS) -> str:
+    """Safely convert a raw Kafka payload to a bounded UTF-8 string for DLQ storage."""
+    if raw is None:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    if len(text) > max_chars:
+        return text[:max_chars] + "...[truncated]"
+    return text
 
 
 class EventType(str, Enum):
@@ -58,22 +71,45 @@ class ResearchEvent(BaseModel):
         return f"event: {self.event_type.value}\ndata: {self.model_dump_json()}\n\n"
 
 
+class DeadLetterEvent(BaseModel):
+    """Envelope for malformed or failed Kafka events routed to the Dead Letter Queue."""
+
+    dlq_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
+    original_topic: str
+    partition: int | None = None
+    offset: int | None = None
+    key: str | None = None
+    raw_payload: str
+    error_type: str
+    error_message: str
+    stage: Literal["consume", "publish"]
+    source: str = "orchestrator"
+    timestamp: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+    def to_kafka_bytes(self) -> bytes:
+        return self.model_dump_json().encode("utf-8")
+
+
 class ResearchEventBus:
     """Publishes research events to Kafka and fans out locally for instant SSE.
 
     Runs a single shared background Kafka consumer so SSE connections attach
     immediately with zero rebalance lag and receive remote A2A sub-agent events.
+    Malformed or unprocessable events are routed to a Dead Letter Queue topic
+    (plus a bounded in-memory buffer) instead of being silently dropped.
     """
 
     def __init__(
         self,
         bootstrap_servers: str | None = None,
         topic: str | None = None,
+        dlq_topic: str | None = None,
     ) -> None:
         self.bootstrap_servers = bootstrap_servers or os.getenv(
             "KAFKA_BOOTSTRAP_SERVERS", DEFAULT_BOOTSTRAP
         )
         self.topic = topic or os.getenv("KAFKA_EVENTS_TOPIC", DEFAULT_TOPIC)
+        self.dlq_topic = dlq_topic or os.getenv("KAFKA_DLQ_TOPIC", DEFAULT_DLQ_TOPIC)
         self._producer: AIOKafkaProducer | None = None
         self._consumer: AIOKafkaConsumer | None = None
         self._consumer_task: asyncio.Task[None] | None = None
@@ -81,10 +117,20 @@ class ResearchEventBus:
         self._subscribers: dict[str, set[asyncio.Queue[ResearchEvent]]] = {}
         self._recent: dict[str, deque[ResearchEvent]] = {}
         self._seen_ids: dict[str, deque[str]] = {}
+        self._dlq: deque[DeadLetterEvent] = deque(maxlen=_DLQ_BUFFER_SIZE)
+        self._dlq_total = 0
 
     @property
     def kafka_connected(self) -> bool:
         return self._producer is not None
+
+    @property
+    def dlq_count(self) -> int:
+        return len(self._dlq)
+
+    @property
+    def dlq_total(self) -> int:
+        return self._dlq_total
 
     async def start(self) -> None:
         """Start the Kafka producer and shared consumer; falls back to in-memory if down."""
@@ -131,15 +177,92 @@ class ResearchEventBus:
                 )
                 await self._stop_unlocked()
 
+    async def _record_dlq(
+        self,
+        dlq_event: DeadLetterEvent,
+        *,
+        send_to_kafka: bool = True,
+    ) -> None:
+        """Buffer a dead-lettered event locally and optionally publish it to the DLQ topic."""
+        self._dlq.append(dlq_event)
+        self._dlq_total += 1
+        logger.warning(
+            "[EVENTS][DLQ] stage=%s error=%s topic=%s partition=%s offset=%s dlq_topic=%s: %s",
+            dlq_event.stage,
+            dlq_event.error_type,
+            dlq_event.original_topic,
+            dlq_event.partition,
+            dlq_event.offset,
+            self.dlq_topic,
+            dlq_event.error_message,
+        )
+        if not send_to_kafka or self._producer is None:
+            return
+        if dlq_event.original_topic == self.dlq_topic:
+            return
+        try:
+            await asyncio.wait_for(
+                self._producer.send_and_wait(
+                    self.dlq_topic,
+                    value=dlq_event.to_kafka_bytes(),
+                    key=(dlq_event.key or dlq_event.source).encode("utf-8"),
+                ),
+                timeout=3.0,
+            )
+        except Exception as dlq_exc:
+            logger.warning(
+                "[EVENTS][DLQ] Failed to forward DLQ event to Kafka (%s: %s)",
+                type(dlq_exc).__name__,
+                dlq_exc,
+            )
+
+    async def _handle_raw_message(self, msg: Any) -> bool:
+        """Decode, validate, and record a raw Kafka message; dead-letter on any failure.
+
+        Returns True if the event was processed successfully, False if routed to DLQ.
+        """
+        raw_value = getattr(msg, "value", None)
+        raw_key = getattr(msg, "key", None)
+        key_str = (
+            raw_key.decode("utf-8", errors="replace")
+            if isinstance(raw_key, (bytes, bytearray))
+            else (str(raw_key) if raw_key is not None else None)
+        )
+        try:
+            if raw_value is None:
+                raise ValueError("Kafka message value is None")
+            decoded = (
+                raw_value.decode("utf-8")
+                if isinstance(raw_value, (bytes, bytearray))
+                else str(raw_value)
+            )
+            payload = json.loads(decoded)
+            if not isinstance(payload, dict):
+                raise TypeError(
+                    f"Expected JSON object payload, got {type(payload).__name__}"
+                )
+            ev = ResearchEvent(**payload)
+            self._record_local(ev)
+            return True
+        except Exception as parse_exc:
+            dlq_event = DeadLetterEvent(
+                original_topic=getattr(msg, "topic", self.topic),
+                partition=getattr(msg, "partition", None),
+                offset=getattr(msg, "offset", None),
+                key=key_str,
+                raw_payload=_truncate_payload(raw_value),
+                error_type=type(parse_exc).__name__,
+                error_message=str(parse_exc),
+                stage="consume",
+                source="orchestrator",
+            )
+            await self._record_dlq(dlq_event, send_to_kafka=True)
+            return False
+
     async def _consume_loop(self, consumer: AIOKafkaConsumer) -> None:
         try:
             async for msg in consumer:
-                try:
-                    payload = json.loads(msg.value.decode("utf-8"))
-                    ev = ResearchEvent(**payload)
-                    self._record_local(ev)
-                except Exception as parse_exc:
-                    logger.debug("[EVENTS] Skipping malformed Kafka event: %s", parse_exc)
+                await self._handle_raw_message(msg)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -192,9 +315,10 @@ class ResearchEventBus:
         if self._producer is None:
             return
         try:
+            raw_bytes = event.to_kafka_bytes()
             await self._producer.send_and_wait(
                 self.topic,
-                value=event.to_kafka_bytes(),
+                value=raw_bytes,
                 key=event.thread_id.encode("utf-8"),
             )
         except Exception as exc:
@@ -203,6 +327,23 @@ class ResearchEventBus:
                 type(exc).__name__,
                 exc,
             )
+            is_serialization_error = isinstance(exc, (TypeError, ValueError))
+            dlq_event = DeadLetterEvent(
+                original_topic=self.topic,
+                key=event.thread_id,
+                raw_payload=_truncate_payload(repr(event.model_dump())),
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+                stage="publish",
+                source=event.source,
+            )
+            await self._record_dlq(dlq_event, send_to_kafka=is_serialization_error)
+
+    def get_dlq_events(self, limit: int = 50) -> list[DeadLetterEvent]:
+        """Return recent dead-lettered events captured by this event bus."""
+        if limit <= 0:
+            return []
+        return list(self._dlq)[-min(limit, _DLQ_BUFFER_SIZE) :]
 
     def get_recent(self, thread_id: str, limit: int = 50) -> list[ResearchEvent]:
         """Return recent events recorded for a thread."""

@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     # Kafka event streaming
     kafka_bootstrap_servers: str = "localhost:9092"
     kafka_events_topic: str = "research.events"
+    kafka_dlq_topic: str = "research.events.dlq"
 
     # Server
     host: str = "0.0.0.0"

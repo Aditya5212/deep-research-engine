@@ -2,7 +2,7 @@ import os
 from typing import Any, Literal
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -118,13 +118,27 @@ class ResumeRequest(BaseModel):
 
 @router.get("/policy")
 async def research_policy() -> dict[str, Any]:
-    """Return available autonomy levels, defaults, and Kafka stream status."""
+    """Return available autonomy levels, defaults, and Kafka stream/DLQ status."""
     return {
         "default_autonomy_level": DEFAULT_AUTONOMY_LEVEL.value,
         "default_max_tool_calls": DEFAULT_MAX_TOOL_CALLS,
         "autonomy_levels": list_autonomy_options(),
         "kafka_connected": event_bus.kafka_connected,
         "kafka_topic": event_bus.topic,
+        "kafka_dlq_topic": event_bus.dlq_topic,
+        "kafka_dlq_count": event_bus.dlq_count,
+        "kafka_dlq_total": event_bus.dlq_total,
+    }
+
+
+@router.get("/dlq")
+async def research_dlq(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    """Inspect recent dead-lettered Kafka events captured by the orchestrator."""
+    return {
+        "dlq_topic": event_bus.dlq_topic,
+        "count": event_bus.dlq_count,
+        "total": event_bus.dlq_total,
+        "events": [ev.model_dump() for ev in event_bus.get_dlq_events(limit=limit)],
     }
 
 
