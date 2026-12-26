@@ -2,7 +2,7 @@
 
 This roadmap aligns **Deep Research Engine** around two goals:
 1. A **production-ready research app** that produces verifiable, exportable reports.
-2. An **open-source modern multi-agent reference blueprint** teaching **A2A**, pluggable **MCP**, **Kafka** bidirectional event streaming, **Postgres** checkpoints, and **two-tier HITL/autonomy**.
+2. An **open-source modern multi-agent reference blueprint** teaching **A2A**, pluggable **MCP**, **Kafka** decoupled event streaming (DLQ, idempotency, schema registry), **Postgres** checkpoints, and **two-tier HITL/autonomy**.
 
 ---
 
@@ -68,14 +68,15 @@ Goal: Move beyond generic web chat by deepening domain-specific, free, read-only
 Goal: Package the repository as a flagship, runnable reference architecture for engineers learning modern multi-agent systems.
 
 ### Checklist
-- [ ] Interactive walkthrough docs & annotated Mermaid sequence diagrams covering:
+- [x] Interactive walkthrough docs & annotated Mermaid sequence diagrams ([docs/architecture.md](docs/architecture.md)) covering:
   - MCP plugin registration & runtime connect/disconnect
   - A2A 1.0 Agent Cards, task lifecycle, `context_id` thread reuse
-  - Kafka bidirectional event streaming (`research.events`) + SSE fallback
+  - Kafka decoupled event streaming (`research.events`, `research.events.dlq`) + SSE fallback + idempotency + schema registry
   - Two-tier HITL propagation & autonomy policy design
-- [ ] Standard JSON schemas & reliability/cost eval harness (citation faithfulness, latency, token & tool cost across models/autonomy levels)
+- [x] Embedded versioned JSON Schema registry (`src/core/schemas.py`, `GET /research/schemas`)
+- [x] Reliability/cost eval harness — zero-credit offline mode ([evals/](evals/README.md): policy matrix, citation density, cost/budget, schema & duplicate event trace checks)
 - [ ] Production deployment templates (`docker-compose` profiles, env validation, health checks)
-- [ ] Runnable "try this" labs (0-credit `arXiv`+`GitHub` run, `supervised` sub-agent HITL lab, custom MCP plugin lab)
+- [x] Runnable "try this" labs ([docs/labs.md](docs/labs.md): 0-credit due diligence, `supervised` HITL, Kafka resiliency, custom MCP plugin)
 - [ ] **Optional `web/` Next.js showcase frontend** consuming the exact same `:8000` REST + SSE endpoints (polished architecture inspector, live agent graph/swimlanes, report viewer)
 - [ ] **Phase 3 browser-agent verification**
 - [ ] **Final sign-off & release tagging**
@@ -89,4 +90,6 @@ Goal: Package the repository as a flagship, runnable reference architecture for 
 | Checkpoint 1 | `04754a6` | Kafka SSE streaming, autonomy levels, dual HITL, sub-agent-only MCP |
 | Checkpoint 2 | `ce1962b` | Pluggable read-only MCP servers (`arXiv`, `GitHub`, `SEC EDGAR`, `Tavily`) + UI toggles |
 | Checkpoint 2.1 | `b3abd23` | Postgres session history, LLM session naming, `start_all.py` launcher |
-| Checkpoint 3 | *(pending)* | `ROADMAP.md`, clickable Source Cards, one-click `.md` report download |
+| Checkpoint 3 | `fd74620` | `ROADMAP.md`, clickable Source Cards, one-click `.md` report download |
+| Checkpoint 4 | `0c42478` | Technical Due Diligence MCP plugins (`PyPI/npm`, `Hacker News`, `OSV/CVE`) |
+| Checkpoint 5 | `ba66416`, `b25a409`, `f8bfdd9` | Kafka Resiliency: Dead Letter Queue, Postgres idempotent consumers, versioned Schema Registry |

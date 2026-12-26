@@ -24,7 +24,7 @@ Main Orchestrator (FastAPI, :8000) ──► Apache Kafka (:9092, topic: researc
          └── MCP Streamable HTTP ──► MCP Server (FastMCP 4, :8001/mcp)
 ```
 
-> **Checkpoint 1 (Phase A/C):** MCP tools are now wired **only** to A2A sub-agents. The orchestrator enforces **Autonomy Levels** (`supervised` / `balanced` / `autonomous`), **tool budgets**, **two-tier HITL** (orchestrator + sub-agent `input_required`), and **Kafka-backed SSE streaming** (`GET /research/session/{thread_id}/stream`). See [AGENTS.md](AGENTS.md) for architecture invariants and [ROADMAP.md](ROADMAP.md) for the product and open-source learning roadmap.
+> **Checkpoint 5 (Kafka Resiliency):** Event streaming on `research.events` now includes a **Dead Letter Queue** (`research.events.dlq`), **Postgres-backed idempotent consumers** (`processed_events`), and an embedded **versioned Schema Registry** (`GET /research/schemas`). Start learning in [docs/architecture.md](docs/architecture.md) and try the hands-on exercises in [docs/labs.md](docs/labs.md). See [AGENTS.md](AGENTS.md) for invariants and [ROADMAP.md](ROADMAP.md) for the 3-phase plan.
 
 ## Why this architecture
 
@@ -49,9 +49,9 @@ Main Orchestrator (FastAPI, :8000) ──► Apache Kafka (:9092, topic: researc
 - Intended to run as a separate service in cloud or on another machine
 
 **3) Main Orchestrator (root main.py)**
-- FastAPI app for `/research/*` endpoints and HITL flows
-- Delegates sub-questions to A2A via `AGENT_URL`
-- Also calls MCP tools directly for quick lookups
+- FastAPI app for `/research/*` endpoints, autonomy policy, and unified dual HITL flows
+- Delegates sub-questions to A2A via `AGENT_URL` (no direct MCP tools — MCP is sub-agent-only)
+- Consumes `research.events` with DLQ, Postgres idempotency, and schema validation
 
 ---
 
@@ -194,6 +194,14 @@ See the Tavily parameter reference in [mcp-server/README.md](mcp-server/README.m
 Full API docs at `http://localhost:8000/docs`.
 
 ---
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) — Annotated multi-agent blueprint with Mermaid diagrams (MCP, A2A 1.0, Kafka resiliency, two-tier HITL)
+- [docs/labs.md](docs/labs.md) — Four runnable hands-on labs (0-credit due diligence, `supervised` HITL, Kafka DLQ/idempotency/schemas, custom MCP plugin)
+- [evals/README.md](evals/README.md) — Zero-credit reliability, policy, citation, and cost evaluation harness (`python -m evals.runner`)
+- [ROADMAP.md](ROADMAP.md) — Three-phase product & open-source blueprint roadmap
+- [AGENTS.md](AGENTS.md) — Architecture invariants and checkpoint log
 
 ## Project structure
 

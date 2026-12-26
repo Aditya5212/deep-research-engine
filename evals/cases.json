@@ -1,0 +1,114 @@
+{
+  "pricing": {
+    "input_per_million_usd": 0.27,
+    "output_per_million_usd": 1.10,
+    "tavily_call_usd": 0.008,
+    "free_tool_call_usd": 0.0
+  },
+  "cases": [
+    {
+      "id": "tech_dd_zero_credit_fastapi",
+      "title": "Zero-credit Technical Due Diligence (FastAPI)",
+      "domain": "tech",
+      "prompt": "Audit FastAPI on PyPI, GitHub, OSV/CVE, and Hacker News without paid search.",
+      "expect": {
+        "min_citations": 4,
+        "required_domains": ["pypi.org", "github.com", "osv.dev", "news.ycombinator.com"],
+        "max_tool_calls": 8,
+        "max_cost_usd": 0.05,
+        "max_latency_s": 60,
+        "max_tool_errors": 0,
+        "expect_hitl": true,
+        "expected_pass": true
+      },
+      "recorded_run": {
+        "autonomy_level": "balanced",
+        "include_tavily": false,
+        "input_tokens": 9200,
+        "output_tokens": 1800,
+        "elapsed_s": 18.4,
+        "reply_markdown": "## Executive Summary\nFastAPI is actively maintained on MIT license.\n\n## Sources\n1. [FastAPI on PyPI](https://pypi.org/project/fastapi/)\n2. [tiangolo/fastapi](https://github.com/fastapi/fastapi)\n3. [OSV Advisories](https://osv.dev/list?q=fastapi)\n4. [HN Discussion](https://news.ycombinator.com/item?id=123456)",
+        "tool_calls": [
+          {"name": "pypi_get_package"},
+          {"name": "github_search_repos"},
+          {"name": "osv_check_package"},
+          {"name": "hn_search_stories"}
+        ],
+        "events": [
+          {"schema_version": "1.0", "event_id": "e1", "thread_id": "s1", "source": "orchestrator", "event_type": "run_started", "message": "start"},
+          {"schema_version": "1.0", "event_id": "e2", "thread_id": "s1", "source": "orchestrator", "event_type": "hitl_required", "message": "approve delegation"},
+          {"schema_version": "1.0", "event_id": "e3", "thread_id": "s1", "source": "orchestrator", "event_type": "hitl_resolved", "message": "approved"},
+          {"schema_version": "1.0", "event_id": "e4", "thread_id": "s1", "source": "subagent:tech", "event_type": "tool_finished", "message": "pypi ok"},
+          {"schema_version": "1.0", "event_id": "e5", "thread_id": "s1", "source": "orchestrator", "event_type": "run_completed", "message": "done"}
+        ]
+      }
+    },
+    {
+      "id": "supervised_hitl_httpx",
+      "title": "Supervised Dual-HITL Package Check (httpx)",
+      "domain": "tech",
+      "prompt": "Check httpx metadata and OSV vulnerabilities under supervised mode.",
+      "expect": {
+        "min_citations": 2,
+        "required_domains": ["pypi.org", "osv.dev"],
+        "max_tool_calls": 4,
+        "max_cost_usd": 0.03,
+        "max_latency_s": 90,
+        "max_tool_errors": 0,
+        "expect_hitl": true,
+        "expected_pass": true
+      },
+      "recorded_run": {
+        "autonomy_level": "supervised",
+        "include_tavily": false,
+        "input_tokens": 5100,
+        "output_tokens": 900,
+        "elapsed_s": 24.1,
+        "reply_markdown": "Verified [httpx on PyPI](https://pypi.org/project/httpx/) and [OSV results](https://osv.dev/list?q=httpx).",
+        "tool_calls": [
+          {"name": "pypi_get_package"},
+          {"name": "osv_check_package"}
+        ],
+        "events": [
+          {"schema_version": "1.0", "event_id": "h1", "thread_id": "s2", "source": "orchestrator", "event_type": "hitl_required", "message": "tier 1"},
+          {"schema_version": "1.0", "event_id": "h2", "thread_id": "s2", "source": "subagent:tech", "event_type": "hitl_required", "message": "tier 2"},
+          {"schema_version": "1.0", "event_id": "h3", "thread_id": "s2", "source": "subagent:tech", "event_type": "hitl_resolved", "message": "approved"},
+          {"schema_version": "1.0", "event_id": "h4", "thread_id": "s2", "source": "orchestrator", "event_type": "run_completed", "message": "done"}
+        ]
+      }
+    },
+    {
+      "id": "regression_guard_control",
+      "title": "Negative Control (Detects Missing Citations, Budget & Schema Drift)",
+      "domain": "finance",
+      "prompt": "Summarize company filings with citations.",
+      "expect": {
+        "min_citations": 2,
+        "required_domains": ["sec.gov"],
+        "max_tool_calls": 2,
+        "max_cost_usd": 0.01,
+        "max_latency_s": 30,
+        "max_tool_errors": 0,
+        "expected_pass": false
+      },
+      "recorded_run": {
+        "autonomy_level": "autonomous",
+        "include_tavily": true,
+        "input_tokens": 12000,
+        "output_tokens": 3000,
+        "elapsed_s": 42.0,
+        "reply_markdown": "Revenue grew strongly this quarter.",
+        "tool_calls": [
+          {"name": "tavily_search"},
+          {"name": "tavily_extract"},
+          {"name": "tavily_search"}
+        ],
+        "events": [
+          {"schema_version": "1.0", "event_id": "dup1", "thread_id": "s3", "source": "subagent:finance", "event_type": "tool_started", "message": "first"},
+          {"schema_version": "1.0", "event_id": "dup1", "thread_id": "s3", "source": "subagent:finance", "event_type": "tool_started", "message": "redelivered"},
+          {"schema_version": "9.9", "event_id": "badver", "thread_id": "s3", "source": "subagent:finance", "event_type": "planning", "message": "breaking"}
+        ]
+      }
+    }
+  ]
+}
