@@ -26,12 +26,16 @@ Living guide for humans and coding agents working on this repository. Updated at
 | Orchestrator agent | `src/research/agent.py` | Autonomy-cached DeepSeek agent (tools: `delegate_research_task`, `list_delegated_tasks`) |
 | A2A client tool | `src/research/delegate_tool.py` | A2A 1.0 client, `TASK_STATE_INPUT_REQUIRED` propagation |
 | A2A sub-agent | `a2a-server/src/a2a_server/` | Domain agents, `MCPPluginManager`, `ToolBudgetAndEventMiddleware`, sub-agent HITL, Kafka publisher |
-| MCP plugin server | `mcp-server/` | FastMCP 4 plugins: `/arxiv/mcp`, `/github/mcp`, `/sec/mcp`, `/tavily/mcp`, legacy `/mcp`, `/plugins` manifest |
-| UI | `ui/` | Isolated pure-Python Streamlit HTTP client with live Kafka event timeline & MCP plugin toggles (`uv run --extra ui streamlit run ui/app.py`) |
+| MCP plugin server | `mcp-server/` | FastMCP 4 plugins: `/arxiv/mcp`, `/github/mcp`, `/sec/mcp`, `/packages/mcp`, `/hn/mcp`, `/osv/mcp`, `/tavily/mcp`, legacy `/mcp`, `/plugins` manifest |
+| UI | `ui/` | Isolated pure-Python Streamlit HTTP client with live Kafka event timeline, MCP plugin toggles, Source Cards & `.md` export (`uv run --extra ui streamlit run ui/app.py`) |
 
 ## Checkpoint Log
 
-- **[Checkpoint 3 — ROADMAP.md, Source Cards & Markdown Export]** *(2026-12-26)*
+- **[Checkpoint 4 — Phase 2 Technical Due Diligence Vertical]** *(2026-12-26)*
+  - Added 3 free, keyless, read-only MCP plugins inside `mcp-server/src/tools/`: `packages_tools.py` (`/packages/mcp`: `pypi_get_package`, `npm_get_package`, `npm_search_packages`), `hackernews_tools.py` (`/hn/mcp`: `hn_search_stories`, `hn_get_comments`), and `osv_tools.py` (`/osv/mcp`: `osv_check_package`, `osv_get_vulnerability`).
+  - Wired all 7 new tools into `FREE_KNOWLEDGE_TOOLS`, `DOMAIN_TOOL_ALLOWLIST["tech"]`, `MCPPluginManager`, `tech` sub-agent prompt, and `ui/reports.py` Source Card badges (`PyPI`, `npm`, `Hacker News`, `OSV / CVE`).
+
+- **[Checkpoint 3 — ROADMAP.md, Source Cards & Markdown Export]** *(2026-12-26, commit `fd74620`)*
   - Added [ROADMAP.md](ROADMAP.md) defining the two-track vision: **Track 1** (usable research app with verifiable report deliverables) and **Track 2** (open-source multi-agent reference blueprint + vertical/eval expansion paths).
   - Added `ui/reports.py` (`classify_source`, `extract_sources`, `build_markdown_export`, `make_report_filename`) and wired **Source Cards** + one-click **Download Report (`.md`)** into `ui/app.py` (including metadata, extracted numbered sources, and execution event trace).
 

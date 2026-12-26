@@ -52,14 +52,14 @@ Goal: Move beyond generic web chat by deepening domain-specific, free, read-only
 - [x] Orchestrator proxy routes (`/research/plugins/*`) keeping MCP strictly **sub-agent-only**
 - [x] Sidebar **MCP Plugins** toggles and **Add Custom MCP Plugin** form
 - [x] Hard per-run tool budget (`max_tool_calls`) and autonomy-level enforcement (`supervised` | `balanced` | `autonomous`)
-- [ ] Pick primary vertical focus to deepen first:
-  - **Technical Due Diligence** (`arXiv`, `GitHub` + PyPI/npm, Hacker News, OSV/CVE)
-  - **Financial & Compliance** (`SEC EDGAR` + FRED macro, Federal Register)
-  - **Biomedical Literature** (`arXiv q-bio` + PubMed, ClinicalTrials.gov, Europe PMC)
-- [ ] Add deeper domain tools + end-to-end citation verification / cross-source scoring
-- [ ] Verify **`supervised` dual HITL** (orchestrator **and** sub-agent `TASK_STATE_INPUT_REQUIRED` pause & resume) live in the browser UI
-- [ ] **Phase 2 browser-agent verification**
-- [ ] **User approval to advance to Phase 3**
+- [x] Pick primary vertical focus to deepen first:
+  - **Technical Due Diligence** (`arXiv`, `GitHub` + **PyPI/npm**, **Hacker News**, **OSV/CVE**) *(selected & implemented)*
+  - Financial & Compliance (`SEC EDGAR` + FRED macro, Federal Register)
+  - Biomedical Literature (`arXiv q-bio` + PubMed, ClinicalTrials.gov, Europe PMC)
+- [x] Add deeper domain tools (`packages_tools.py`, `hackernews_tools.py`, `osv_tools.py`) + Source Card badges (`PyPI`, `npm`, `Hacker News`, `OSV / CVE`)
+- [x] Verify **`supervised` dual HITL** (orchestrator **and** sub-agent `TASK_STATE_INPUT_REQUIRED` pause & resume) live in the browser UI — verified across 2 parallel `[tech]` sub-agents + 4 queued approval rounds (`session-84f00011`)
+- [x] **Phase 2 browser-agent verification** (all 7 plugins rendered, `Tavily` disconnected, `Source Cards (30)` with `OSV / CVE`, `Hacker News`, `GitHub`, `PyPI` badges, `50` live Kafka events, `0` Tavily credits)
+- [x] **User approval to advance to Phase 3**
 
 ---
 

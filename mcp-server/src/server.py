@@ -11,6 +11,9 @@ from fastmcp import FastMCP
 
 from src.tools.arxiv_tools import register_arxiv_tools
 from src.tools.github_tools import register_github_tools
+from src.tools.hackernews_tools import register_hackernews_tools
+from src.tools.osv_tools import register_osv_tools
+from src.tools.packages_tools import register_package_tools
 from src.tools.sec_edgar_tools import register_sec_tools
 from src.tools.tavily_tools import register_tavily_tools
 
@@ -37,6 +40,15 @@ register_sec_tools(sec_mcp)
 tavily_mcp = FastMCP("Tavily Web Search MCP")
 register_tavily_tools(tavily_mcp)
 
+packages_mcp = FastMCP("PyPI & npm Packages MCP")
+register_package_tools(packages_mcp)
+
+hn_mcp = FastMCP("Hacker News Knowledge MCP")
+register_hackernews_tools(hn_mcp)
+
+osv_mcp = FastMCP("OSV / CVE Security Advisories MCP")
+register_osv_tools(osv_mcp)
+
 # ---------------------------------------------------------------------------
 # Unified legacy server (/mcp) — kept for backward compatibility
 # ---------------------------------------------------------------------------
@@ -44,6 +56,9 @@ mcp = FastMCP("Deep Research Unified MCP Server")
 register_arxiv_tools(mcp)
 register_github_tools(mcp)
 register_sec_tools(mcp)
+register_package_tools(mcp)
+register_hackernews_tools(mcp)
+register_osv_tools(mcp)
 register_tavily_tools(mcp)
 
 
@@ -93,6 +108,42 @@ def get_plugin_manifest(base_url: str = "http://localhost:8001") -> list[dict[st
             "enhanced_by_env": {"SEC_USER_AGENT": has_sec_ua},
         },
         {
+            "id": "packages",
+            "name": "PyPI & npm",
+            "description": "Free read-only Python & JavaScript package metadata, licenses, releases, and quality scores.",
+            "url": f"{base}/packages/mcp",
+            "free": True,
+            "default_connected": True,
+            "domains": ["tech", "general"],
+            "tools": ["pypi_get_package", "npm_get_package", "npm_search_packages"],
+            "requires_env": [],
+            "configured": True,
+        },
+        {
+            "id": "hackernews",
+            "name": "Hacker News",
+            "description": "Free read-only developer discussions and community sentiment via Algolia HN API.",
+            "url": f"{base}/hn/mcp",
+            "free": True,
+            "default_connected": True,
+            "domains": ["tech", "general"],
+            "tools": ["hn_search_stories", "hn_get_comments"],
+            "requires_env": [],
+            "configured": True,
+        },
+        {
+            "id": "osv",
+            "name": "OSV / CVE",
+            "description": "Free read-only open-source vulnerability and CVE advisories via api.osv.dev.",
+            "url": f"{base}/osv/mcp",
+            "free": True,
+            "default_connected": True,
+            "domains": ["tech", "legal", "general"],
+            "tools": ["osv_check_package", "osv_get_vulnerability"],
+            "requires_env": [],
+            "configured": True,
+        },
+        {
             "id": "tavily",
             "name": "Tavily",
             "description": "Paid web search/extract/crawl (uses Tavily API credits).",
@@ -111,6 +162,9 @@ PLUGIN_MOUNTS: list[tuple[str, FastMCP]] = [
     ("/arxiv", arxiv_mcp),
     ("/github", github_mcp),
     ("/sec", sec_mcp),
+    ("/packages", packages_mcp),
+    ("/hn", hn_mcp),
+    ("/osv", osv_mcp),
     ("/tavily", tavily_mcp),
 ]
 

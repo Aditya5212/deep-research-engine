@@ -8,11 +8,16 @@ from typing import Any
 from urllib.parse import urlparse
 
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
-_RAW_URL_RE = re.compile(r"(?<!\()(?P<url>https?://[^\s)>\]\"']+)")
+_RAW_URL_RE = re.compile(r"(?<![(\[])(?P<url>https?://[^\s)>\]\"']+)")
 
 _SOURCE_BADGES: tuple[tuple[str, str], ...] = (
     ("arxiv.org", "arXiv"),
     ("github.com", "GitHub"),
+    ("pypi.org", "PyPI"),
+    ("npmjs.com", "npm"),
+    ("news.ycombinator.com", "Hacker News"),
+    ("osv.dev", "OSV / CVE"),
+    ("nvd.nist.gov", "OSV / CVE"),
     ("sec.gov", "SEC EDGAR"),
     ("bloomberg.com", "Bloomberg"),
     ("finance.yahoo.com", "Yahoo Finance"),

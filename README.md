@@ -163,6 +163,9 @@ users can **connect and disconnect** plugins live from the Streamlit UI (or via
 | **arXiv** | `/arxiv/mcp` | Free, no key | `arxiv_search`, `arxiv_get_paper` |
 | **GitHub** | `/github/mcp` | Free (optional `GITHUB_TOKEN`) | `github_search_repos`, `github_get_readme`, `github_search_code` |
 | **SEC EDGAR** | `/sec/mcp` | Free (`SEC_USER_AGENT`) | `sec_search_companies`, `sec_get_filings`, `sec_get_company_facts` |
+| **PyPI & npm** | `/packages/mcp` | Free, no key | `pypi_get_package`, `npm_get_package`, `npm_search_packages` |
+| **Hacker News** | `/hn/mcp` | Free, no key | `hn_search_stories`, `hn_get_comments` |
+| **OSV / CVE** | `/osv/mcp` | Free, no key | `osv_check_package`, `osv_get_vulnerability` |
 | **Tavily** | `/tavily/mcp` | Paid (`TAVILY_API_KEY`) | `tavily_search`, `tavily_extract`, `tavily_crawl`, `tavily_map`, `tavily_research` |
 
 The legacy unified endpoint remains available at `http://localhost:8001/mcp`.

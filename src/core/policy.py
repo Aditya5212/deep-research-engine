@@ -54,6 +54,13 @@ FREE_KNOWLEDGE_TOOLS: frozenset[str] = frozenset(
         "sec_search_companies",
         "sec_get_filings",
         "sec_get_company_facts",
+        "pypi_get_package",
+        "npm_get_package",
+        "npm_search_packages",
+        "hn_search_stories",
+        "hn_get_comments",
+        "osv_check_package",
+        "osv_get_vulnerability",
     }
 )
 PAID_SEARCH_TOOLS: frozenset[str] = frozenset({"tavily_search", "tavily_map"})

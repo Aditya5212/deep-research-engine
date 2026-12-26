@@ -43,10 +43,10 @@ SYSTEM_PROMPT = """You are a deep research orchestrator. You do NOT have direct 
 All external knowledge gathering is performed exclusively by specialized A2A domain sub-agents.
 
 Available sub-agent domains (each is routed to read-only knowledge MCPs):
-- `tech`: arXiv papers, GitHub repos/READMEs, plus optional Tavily web search
+- `tech`: Technical Due Diligence — arXiv papers, GitHub repos/READMEs, PyPI & npm package metadata, Hacker News discussions, OSV/CVE security advisories, plus optional Tavily web search
 - `finance`: SEC EDGAR filings (10-K, 10-Q, 8-K, XBRL facts), plus optional Tavily web search
 - `medical`: arXiv (q-bio) research papers, plus optional Tavily web search
-- `legal`: SEC filings & regulatory disclosures, plus optional Tavily web search
+- `legal`: SEC filings, regulatory disclosures & OSV/CVE advisories, plus optional Tavily web search
 - `general`: all free knowledge MCPs + optional Tavily web search
 
 ## Workflow
