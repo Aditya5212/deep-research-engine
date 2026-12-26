@@ -20,7 +20,8 @@ Living guide for humans and coding agents working on this repository. Updated at
 |---|---|---|
 | Core events & Kafka | `src/core/events.py` | `EventType`, `ResearchEvent`, `ResearchEventBus` (Kafka + local SSE fallback) |
 | Autonomy & policy | `src/core/policy.py` | `AutonomyLevel`, orchestrator interrupt rules |
-| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
+| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/sessions`, `/plugins/*`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
+| Launcher | `start_all.py` | Single cross-platform script launching MCP, A2A, Orchestrator, and Streamlit UI (`--with-docker`, `--no-ui`) |
 | Orchestrator service | `src/research/service.py` | Lifecycle events, unified orchestrator + sub-agent HITL resume, `RunMetadataCollector` |
 | Orchestrator agent | `src/research/agent.py` | Autonomy-cached DeepSeek agent (tools: `delegate_research_task`, `list_delegated_tasks`) |
 | A2A client tool | `src/research/delegate_tool.py` | A2A 1.0 client, `TASK_STATE_INPUT_REQUIRED` propagation |
@@ -30,7 +31,12 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 ## Checkpoint Log
 
-- **[Checkpoint 2 — Phase D Pluggable Knowledge MCPs Complete]** *(2026-12-26)*
+- **[Checkpoint 2.1 — Session History & Single Launcher]** *(2026-12-26)*
+  - Added `GET /research/sessions` (parameterized query against Postgres `checkpoints` left-joined with `session_titles`, filtering out internal A2A sub-agent threads) and **Previous Sessions** sidebar browser in `ui/app.py` (restores chat history, interrupts, and events via `on_click` callback).
+  - Added dedicated lightweight LLM session naming (`generate_session_title` in `src/research/service.py` running concurrently on each session's first prompt and persisted in Postgres `session_titles`, plus `POST /research/session/{thread_id}/title` for on-demand/backfill naming).
+  - Added `start_all.py` to launch all 4 services in dependency order with prefixed logs and graceful `Ctrl+C` teardown (`--with-docker`, `--no-ui`).
+
+- **[Checkpoint 2 — Phase D Pluggable Knowledge MCPs Complete]** *(2026-12-26, commit `ce1962b`)*
   - Split `mcp-server/` into modular read-only tool providers (`src/tools/{arxiv,github,sec_edgar,tavily}_tools.py`) mounted as independent FastMCP 4 Streamable HTTP plugins (`/arxiv/mcp`, `/github/mcp`, `/sec/mcp`, `/tavily/mcp`) plus `/plugins` manifest and backward-compatible `/mcp`.
   - Added `MCPPluginManager` (`a2a-server/src/a2a_server/plugins.py`) managing live per-plugin `MCPAdapter` sessions so users can **connect / disconnect** built-in or custom HTTP MCP plugins at runtime (zero restart required).
   - Proxied plugin control routes through orchestrator (`/research/plugins/*`) so the UI stays single-endpoint and MCP remains strictly sub-agent-only.

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import time
 import uuid
 from typing import Any
@@ -8,6 +9,7 @@ from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
+from langchain_openai import ChatOpenAI
 from langgraph.types import Command
 
 from src.core.events import EventType, ResearchEvent, event_bus
@@ -17,6 +19,7 @@ from src.core.policy import (
     parse_autonomy_level,
 )
 from src.research.agent import agent_context
+from src.research.checkpointer import get_pool
 from src.research.delegate_tool import invoke_a2a_subagent
 
 log = logging.getLogger(__name__)
@@ -94,6 +97,86 @@ class RunMetadataCollector(BaseCallbackHandler):
             "tool_calls": self.tool_calls,
             "elapsed_s": round(time.perf_counter() - self._t0, 3),
         }
+
+
+# ---------------------------------------------------------------------------
+# Dedicated lightweight LLM session naming (runs once per new session)
+# ---------------------------------------------------------------------------
+
+_TITLE_SYSTEM_PROMPT = (
+    "Generate a concise, clear 3 to 6 word title summarizing the user's research question. "
+    "Return ONLY the plain title text — no quotes, no markdown, no prefix, no trailing punctuation."
+)
+
+
+def _fallback_title(prompt: str) -> str:
+    clean = " ".join(prompt.split()).strip()
+    if len(clean) <= 55:
+        return clean or "Untitled Session"
+    return clean[:52].rstrip() + "..."
+
+
+async def generate_session_title(prompt: str) -> str:
+    """Call DeepSeek once with a tiny prompt to produce a short session title."""
+    try:
+        model = ChatOpenAI(
+            model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+            api_key=os.getenv("DEEPSEEK_API_KEY") or None,
+            base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+            temperature=0.2,
+            max_tokens=32,
+            timeout=10.0,
+        )
+        resp = await model.ainvoke(
+            [
+                {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt[:600]},
+            ]
+        )
+        raw = _extract_content(resp.content).strip()
+        # Strip surrounding quotes/markdown/punctuation cleanly.
+        title = " ".join(raw.replace("\n", " ").split()).strip(" \"'`#*.:;!-")
+        if title:
+            return title[:60]
+    except Exception as exc:
+        log.warning("Session title LLM generation failed (%s: %s) — using fallback", type(exc).__name__, exc)
+    return _fallback_title(prompt)
+
+
+async def get_saved_session_title(thread_id: str) -> str | None:
+    pool = await get_pool()
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT title FROM session_titles WHERE thread_id = %s",
+                (thread_id,),
+            )
+            row = await cur.fetchone()
+    return str(row[0]) if row else None
+
+
+async def save_session_title(thread_id: str, title: str) -> None:
+    pool = await get_pool()
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                INSERT INTO session_titles (thread_id, title)
+                VALUES (%s, %s)
+                ON CONFLICT (thread_id) DO UPDATE SET title = EXCLUDED.title
+                """,
+                (thread_id, title[:60]),
+            )
+
+
+async def ensure_session_title(thread_id: str, first_prompt: str) -> str:
+    """Return existing title or generate & persist a new one via LLM."""
+    existing = await get_saved_session_title(thread_id)
+    if existing:
+        return existing
+    title = await generate_session_title(first_prompt)
+    await save_session_title(thread_id, title)
+    return title
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +340,14 @@ async def chat_with_agent(
         )
     )
 
+    # Launch lightweight LLM session naming concurrently only on first prompt.
+    existing_title = await get_saved_session_title(thread_id)
+    title_task: asyncio.Task[str] | None = (
+        asyncio.create_task(generate_session_title(message))
+        if not existing_title
+        else None
+    )
+
     try:
         async with agent_context(autonomy_level=autonomy) as agent:
             collector = await _ainvoke_with_retry(
@@ -272,6 +363,8 @@ async def chat_with_agent(
             )
             snapshot = await agent.aget_state(config)
     except Exception as exc:
+        if title_task is not None:
+            title_task.cancel()
         await event_bus.publish(
             ResearchEvent(
                 thread_id=thread_id,
@@ -283,6 +376,13 @@ async def chat_with_agent(
             )
         )
         raise
+
+    if title_task is not None:
+        try:
+            title = await title_task
+            await save_session_title(thread_id, title)
+        except Exception as exc:
+            log.warning("Could not persist session title for %s: %s", thread_id, exc)
 
     return await _finalize_response(
         thread_id=thread_id,
@@ -484,3 +584,71 @@ async def get_thread_history(thread_id: str) -> list[dict[str, Any]]:
         async for snapshot in agent.aget_state_history(config):
             history.append(_snapshot_to_dict(snapshot))
     return history
+
+
+async def list_sessions(limit: int = 30) -> list[dict[str, Any]]:
+    """List saved orchestrator sessions from Postgres ordered by most recent checkpoint."""
+    capped = max(1, min(100, limit))
+    pool = await get_pool()
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT c.thread_id,
+                       MAX(c.checkpoint_id) AS latest_checkpoint_id,
+                       COUNT(*) AS checkpoint_count,
+                       t.title AS saved_title
+                FROM checkpoints c
+                LEFT JOIN session_titles t ON t.thread_id = c.thread_id
+                WHERE c.checkpoint_ns = ''
+                GROUP BY c.thread_id, t.title
+                ORDER BY latest_checkpoint_id DESC
+                LIMIT %s
+                """,
+                (capped * 4,),
+            )
+            rows = await cur.fetchall()
+
+    sessions: list[dict[str, Any]] = []
+    async with agent_context() as agent:
+        for thread_id, latest_cp_id, cp_count, saved_title in rows:
+            preview = ""
+            message_count = 0
+            autonomy_level = DEFAULT_AUTONOMY_LEVEL.value
+            created_at = None
+            try:
+                snap = await agent.aget_state(
+                    {"configurable": {"thread_id": thread_id}}
+                )
+                vals = snap.values or {}
+                # Skip internal A2A sub-agent threads sharing the same Postgres DB.
+                if "run_id" not in vals and "autonomy_level" not in vals:
+                    continue
+                msgs = vals.get("messages") or []
+                message_count = len(msgs)
+                autonomy_level = vals.get("autonomy_level") or autonomy_level
+                created_at = snap.created_at
+                if not saved_title:
+                    for m in msgs:
+                        if getattr(m, "type", "") == "human":
+                            text = _extract_content(getattr(m, "content", "")).strip()
+                            if text:
+                                preview = (text[:67] + "...") if len(text) > 70 else text
+                                break
+            except Exception as exc:
+                log.debug("Could not preview session %s: %s", thread_id, exc)
+
+            sessions.append(
+                {
+                    "thread_id": thread_id,
+                    "title": saved_title or preview or thread_id,
+                    "message_count": message_count,
+                    "checkpoint_count": int(cp_count),
+                    "autonomy_level": autonomy_level,
+                    "updated_at": created_at,
+                    "latest_checkpoint_id": latest_cp_id,
+                }
+            )
+            if len(sessions) >= capped:
+                break
+    return sessions

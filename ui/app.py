@@ -66,6 +66,77 @@ def _reset_session() -> None:
     st.session_state.pop("inspected_history", None)
 
 
+def _extract_chat_messages(raw_messages: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Convert serialized LangGraph messages into clean chat bubbles (human & final ai)."""
+    bubbles: list[dict[str, str]] = []
+    for msg in raw_messages:
+        mtype = msg.get("type", "")
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(
+                block.get("text", "") if isinstance(block, dict) else str(block)
+                for block in content
+            )
+        text = str(content).strip()
+        if not text:
+            continue
+        if mtype == "human":
+            bubbles.append({"role": "user", "content": text})
+        elif mtype == "ai" and not msg.get("tool_calls"):
+            bubbles.append({"role": "assistant", "content": text})
+    return bubbles
+
+
+def _load_session_callback(api_url: str, target_thread_id: str) -> None:
+    """Switch active session and hydrate messages, interrupts, and events before widgets render."""
+    client = OrchestratorClient(base_url=api_url)
+    st.session_state["thread_id"] = target_thread_id
+    st.session_state["last_metadata"] = None
+    st.session_state.pop("inspected_state", None)
+    st.session_state.pop("inspected_history", None)
+    try:
+        state = client.get_state(target_thread_id)
+        raw_msgs = (state.get("values") or {}).get("messages") or []
+        st.session_state["messages"] = _extract_chat_messages(raw_msgs)
+        st.session_state["pending_interrupts"] = client.get_interrupts(target_thread_id)
+        st.session_state["events"] = client.get_events(target_thread_id, limit=100)
+        st.session_state.pop("session_load_error", None)
+    except OrchestratorClientError as exc:
+        st.session_state["session_load_error"] = str(exc)
+
+
+def _render_previous_sessions(client: OrchestratorClient, api_url: str, current_tid: str) -> None:
+    st.subheader("Previous Sessions")
+    if st.session_state.get("session_load_error"):
+        st.error(st.session_state["session_load_error"])
+    try:
+        sessions = client.list_sessions(limit=20)
+    except OrchestratorClientError as exc:
+        st.caption(f"Sessions unavailable: {exc}")
+        return
+
+    if not sessions:
+        st.caption("No saved sessions yet.")
+        return
+
+    for s in sessions:
+        tid = s.get("thread_id", "")
+        title = s.get("title") or tid
+        count = s.get("message_count", 0)
+        short = (title[:34] + "…") if len(title) > 35 else title
+        prefix = "▶ " if tid == current_tid else ""
+        label = f"{prefix}{short}"
+        st.button(
+            label,
+            key=f"load-session-{tid}",
+            help=f"{tid} · {count} messages · {s.get('updated_at') or ''}",
+            on_click=_load_session_callback,
+            args=(api_url, tid),
+            use_container_width=True,
+            disabled=(tid == current_tid),
+        )
+
+
 def _init_session_state() -> None:
     st.session_state.setdefault("api_url", DEFAULT_API_URL)
     st.session_state.setdefault("thread_id", f"session-{uuid.uuid4().hex[:8]}")
@@ -397,6 +468,9 @@ def main() -> None:
 
         st.divider()
         _render_plugins_sidebar(client)
+
+        st.divider()
+        _render_previous_sessions(client, api_url, st.session_state["thread_id"])
 
         st.divider()
         thread_id = st.text_input("Session Thread ID", key="thread_id")

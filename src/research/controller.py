@@ -15,9 +15,11 @@ from src.core.policy import (
 from src.research.service import (
     TransientAPIError,
     chat_with_agent,
+    ensure_session_title,
     get_pending_interrupts,
     get_thread_history,
     get_thread_state,
+    list_sessions,
     resume_agent,
 )
 
@@ -150,6 +152,29 @@ async def chat(request: ChatRequest) -> ChatResponse:
         interrupts=[InterruptValue(**i) for i in result["interrupts"]],
         metadata=RunMetadata(**result.get("metadata", {})),
     )
+
+
+@router.get("/sessions")
+async def sessions(limit: int = 30) -> dict[str, Any]:
+    """List saved research sessions from Postgres ordered by latest activity."""
+    return {"sessions": await list_sessions(limit=limit)}
+
+
+@router.post("/session/{thread_id}/title")
+async def session_title(thread_id: str) -> dict[str, str]:
+    """Generate and persist an LLM title for an existing session based on its first prompt."""
+    state = await get_thread_state(thread_id)
+    msgs = (state.get("values") or {}).get("messages") or []
+    first_prompt = ""
+    for m in msgs:
+        if m.get("type") == "human":
+            content = m.get("content", "")
+            first_prompt = content if isinstance(content, str) else str(content)
+            break
+    if not first_prompt:
+        raise HTTPException(status_code=404, detail="No human prompt found for session")
+    title = await ensure_session_title(thread_id, first_prompt)
+    return {"thread_id": thread_id, "title": title}
 
 
 @router.get("/session/{thread_id}/events")

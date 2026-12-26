@@ -101,7 +101,21 @@ uv sync
 
 ## Running the stack (local)
 
-### Start Postgres
+### Quick start (all 4 services in one command)
+```bash
+# Start Postgres + Kafka + Kafka UI, then MCP (:8001), A2A (:8002), Orchestrator (:8000), and Streamlit UI (:8501)
+uv run --extra ui python start_all.py --with-docker
+
+# Or if Docker Compose is already running:
+uv run --extra ui python start_all.py
+
+# Backend only (skip Streamlit UI):
+uv run python start_all.py --no-ui
+```
+
+### Manual startup (per service)
+
+#### Start Postgres & Kafka
 ```bash
 docker compose up -d
 ```
@@ -164,6 +178,9 @@ See the Tavily parameter reference in [mcp-server/README.md](mcp-server/README.m
 - `POST /research/chat` — main chat endpoint (`autonomy_level`, `max_tool_calls`, `include_tavily`)
 - `GET /research/session/{thread_id}/stream` — live SSE event stream (Kafka-backed with in-memory fallback)
 - `GET /research/session/{thread_id}/events` — recent structured progress events (polling)
+- `GET /research/sessions` — list saved previous sessions from Postgres (with LLM-generated titles)
+- `POST /research/session/{thread_id}/title` — generate and save a concise LLM title for a session
+- `GET /research/plugins` / `POST /research/plugins/{id}/{connect,disconnect}` — runtime MCP plugin toggles
 - `GET /research/session/{thread_id}/interrupts` — pending orchestrator + sub-agent HITL interrupts
 - `POST /research/session/{thread_id}/resume` — unified HITL resume (orchestrator or sub-agent)
 - `GET /research/session/{thread_id}/state` — state snapshot

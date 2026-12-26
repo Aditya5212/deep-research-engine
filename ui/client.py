@@ -116,6 +116,11 @@ class OrchestratorClient:
     def get_state(self, thread_id: str) -> dict[str, Any]:
         return self._request("GET", f"/research/session/{thread_id}/state")
 
+    def list_sessions(self, *, limit: int = 30) -> list[dict[str, Any]]:
+        return self._request("GET", "/research/sessions", params={"limit": limit}).get(
+            "sessions", []
+        )
+
     def get_history(self, thread_id: str) -> list[dict[str, Any]]:
         return self._request("GET", f"/research/session/{thread_id}/history")
 
