@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from enum import Enum
@@ -15,6 +15,12 @@ from typing import Any, Literal
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from pydantic import BaseModel, Field
+
+from src.core.idempotency import (
+    DEFAULT_TTL_SECONDS,
+    EventDeduplicator,
+    InMemoryEventDeduplicator,
+)
 
 logger = logging.getLogger("deep_research_engine.events")
 
@@ -104,21 +110,48 @@ class ResearchEventBus:
         bootstrap_servers: str | None = None,
         topic: str | None = None,
         dlq_topic: str | None = None,
+        deduplicator: EventDeduplicator | None = None,
+        consumer_group: str | None = None,
+        auto_offset_reset: str | None = None,
     ) -> None:
         self.bootstrap_servers = bootstrap_servers or os.getenv(
             "KAFKA_BOOTSTRAP_SERVERS", DEFAULT_BOOTSTRAP
         )
         self.topic = topic or os.getenv("KAFKA_EVENTS_TOPIC", DEFAULT_TOPIC)
         self.dlq_topic = dlq_topic or os.getenv("KAFKA_DLQ_TOPIC", DEFAULT_DLQ_TOPIC)
+        configured_group = (
+            consumer_group
+            if consumer_group is not None
+            else os.getenv("KAFKA_CONSUMER_GROUP", "").strip()
+        )
+        self._stable_consumer_group = bool(configured_group)
+        self.consumer_group = configured_group or f"orchestrator-events-{uuid.uuid4().hex[:8]}"
+        self.auto_offset_reset = auto_offset_reset or os.getenv(
+            "KAFKA_AUTO_OFFSET_RESET", "latest"
+        )
+        ttl_raw = os.getenv("EVENT_DEDUP_TTL_SECONDS", str(DEFAULT_TTL_SECONDS))
+        try:
+            ttl_seconds = float(ttl_raw)
+        except ValueError:
+            ttl_seconds = float(DEFAULT_TTL_SECONDS)
+        self._deduplicator: EventDeduplicator = deduplicator or InMemoryEventDeduplicator(
+            ttl_seconds=ttl_seconds
+        )
         self._producer: AIOKafkaProducer | None = None
         self._consumer: AIOKafkaConsumer | None = None
         self._consumer_task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
         self._subscribers: dict[str, set[asyncio.Queue[ResearchEvent]]] = {}
         self._recent: dict[str, deque[ResearchEvent]] = {}
-        self._seen_ids: dict[str, deque[str]] = {}
+        self._self_published: OrderedDict[str, None] = OrderedDict()
+        self._loopback_skipped = 0
+        self._events_processed = 0
         self._dlq: deque[DeadLetterEvent] = deque(maxlen=_DLQ_BUFFER_SIZE)
         self._dlq_total = 0
+
+    def set_deduplicator(self, deduplicator: EventDeduplicator) -> None:
+        """Swap in a durable deduplicator (e.g. PostgresEventDeduplicator) at startup."""
+        self._deduplicator = deduplicator
 
     @property
     def kafka_connected(self) -> bool:
@@ -131,6 +164,21 @@ class ResearchEventBus:
     @property
     def dlq_total(self) -> int:
         return self._dlq_total
+
+    def idempotency_stats(self) -> dict[str, Any]:
+        stats: dict[str, Any] = {
+            "backend": self._deduplicator.backend,
+            "events_processed": self._events_processed,
+            "claimed_count": self._deduplicator.claimed_count,
+            "duplicates_skipped": self._deduplicator.duplicates_skipped,
+            "loopback_skipped": self._loopback_skipped,
+            "stable_consumer_group": self._stable_consumer_group,
+            "auto_offset_reset": self.auto_offset_reset,
+        }
+        fallback_hits = getattr(self._deduplicator, "fallback_hits", None)
+        if fallback_hits is not None:
+            stats["fallback_hits"] = fallback_hits
+        return stats
 
     async def start(self) -> None:
         """Start the Kafka producer and shared consumer; falls back to in-memory if down."""
@@ -148,8 +196,8 @@ class ResearchEventBus:
                 consumer = AIOKafkaConsumer(
                     self.topic,
                     bootstrap_servers=self.bootstrap_servers,
-                    auto_offset_reset="latest",
-                    group_id=f"orchestrator-events-{uuid.uuid4().hex[:8]}",
+                    auto_offset_reset=self.auto_offset_reset,
+                    group_id=self.consumer_group,
                     enable_auto_commit=False,
                     request_timeout_ms=15000,
                 )
@@ -242,7 +290,7 @@ class ResearchEventBus:
                     f"Expected JSON object payload, got {type(payload).__name__}"
                 )
             ev = ResearchEvent(**payload)
-            self._record_local(ev)
+            await self._claim_and_record(ev, origin="kafka_consume")
             return True
         except Exception as parse_exc:
             dlq_event = DeadLetterEvent(
@@ -263,6 +311,17 @@ class ResearchEventBus:
         try:
             async for msg in consumer:
                 await self._handle_raw_message(msg)
+                # Commit after processing or DLQ routing so restarts resume cleanly
+                # without replaying poison messages endlessly.
+                if self._stable_consumer_group:
+                    try:
+                        await consumer.commit()
+                    except Exception as commit_exc:
+                        logger.debug(
+                            "[EVENTS] Kafka offset commit warning (%s: %s)",
+                            type(commit_exc).__name__,
+                            commit_exc,
+                        )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -294,24 +353,57 @@ class ResearchEventBus:
         async with self._lock:
             await self._stop_unlocked()
 
-    def _record_local(self, event: ResearchEvent) -> bool:
-        """Record an event locally, deduplicating by event_id. Returns True if new."""
-        seen = self._seen_ids.setdefault(event.thread_id, deque(maxlen=_RECENT_BUFFER_SIZE))
-        if event.event_id in seen:
-            return False
-        seen.append(event.event_id)
+    def _mark_self_published(self, event_id: str) -> None:
+        if not event_id:
+            return
+        self._self_published[event_id] = None
+        self._self_published.move_to_end(event_id)
+        while len(self._self_published) > 2000:
+            self._self_published.popitem(last=False)
+
+    def _fan_out_local(self, event: ResearchEvent) -> None:
+        """Store an accepted event in the per-thread buffer and push to SSE queues."""
         buf = self._recent.setdefault(event.thread_id, deque(maxlen=_RECENT_BUFFER_SIZE))
         buf.append(event)
+        self._events_processed += 1
         for q in list(self._subscribers.get(event.thread_id, ())):
             try:
                 q.put_nowait(event)
             except asyncio.QueueFull:
                 pass
+
+    async def _claim_and_record(
+        self,
+        event: ResearchEvent,
+        *,
+        origin: Literal["local_publish", "kafka_consume"],
+    ) -> bool:
+        """Claim ``event.event_id`` idempotently and fan out locally only if new."""
+        if origin == "kafka_consume" and event.event_id in self._self_published:
+            self._loopback_skipped += 1
+            return False
+        if origin == "local_publish":
+            self._mark_self_published(event.event_id)
+        claimed = await self._deduplicator.claim(
+            event.event_id,
+            event.thread_id,
+            event.source,
+        )
+        if not claimed:
+            if origin == "kafka_consume":
+                logger.debug(
+                    "[EVENTS][IDEMPOTENCY] Skipping duplicate event_id=%s thread=%s backend=%s",
+                    event.event_id,
+                    event.thread_id,
+                    self._deduplicator.backend,
+                )
+            return False
+        self._fan_out_local(event)
         return True
 
     async def publish(self, event: ResearchEvent) -> None:
         """Publish an event to in-memory subscribers and Kafka (if connected)."""
-        self._record_local(event)
+        await self._claim_and_record(event, origin="local_publish")
         if self._producer is None:
             return
         try:

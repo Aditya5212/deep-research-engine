@@ -177,7 +177,7 @@ See the Tavily parameter reference in [mcp-server/README.md](mcp-server/README.m
 
 - `GET /` — welcome message
 - `GET /health` — health check
-- `GET /research/policy` — autonomy levels, defaults, and Kafka stream/DLQ status
+- `GET /research/policy` — autonomy levels, defaults, and Kafka stream/DLQ/idempotency status
 - `GET /research/dlq` — inspect recent dead-lettered Kafka events (`research.events.dlq`)
 - `POST /research/chat` — main chat endpoint (`autonomy_level`, `max_tool_calls`, `include_tavily`)
 - `GET /research/session/{thread_id}/stream` — live SSE event stream (Kafka-backed with in-memory fallback)

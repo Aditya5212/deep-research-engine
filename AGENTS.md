@@ -18,7 +18,7 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 | Layer | Path | Purpose |
 |---|---|---|
-| Core events & Kafka | `src/core/events.py` | `EventType`, `ResearchEvent`, `ResearchEventBus` (Kafka + local SSE fallback) |
+| Core events & Kafka | `src/core/events.py`, `src/core/idempotency.py` | `EventType`, `ResearchEvent`, `DeadLetterEvent`, `ResearchEventBus` (Kafka + DLQ + SSE), `PostgresEventDeduplicator` / `InMemoryEventDeduplicator` |
 | Autonomy & policy | `src/core/policy.py` | `AutonomyLevel`, orchestrator interrupt rules |
 | Orchestrator API | `src/research/controller.py` | `/research/policy`, `/dlq`, `/sessions`, `/plugins/*`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
 | Launcher | `start_all.py` | Single cross-platform script launching MCP, A2A, Orchestrator, and Streamlit UI (`--with-docker`, `--no-ui`) |
@@ -31,7 +31,14 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 ## Checkpoint Log
 
-- **[Checkpoint 5 (in progress) — Kafka Resiliency: Step 1 Dead Letter Queue]** *(2026-12-26)*
+- **[Checkpoint 5 (in progress) — Kafka Resiliency: Step 2 Idempotent Consumers]** *(2026-12-27)*
+  - Added modular deduplication backends in `src/core/idempotency.py` (`EventDeduplicator` ABC, `InMemoryEventDeduplicator` O(1) LRU+TTL, `PostgresEventDeduplicator` using atomic `INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING event_id` on `processed_events` with L1 cache and graceful DB fallback).
+  - Wired `PostgresEventDeduplicator` into `main.py` lifespan and `ResearchEventBus._claim_and_record()` (separating same-process `loopback_skipped` from true `duplicates_skipped`).
+  - Added optional `KAFKA_CONSUMER_GROUP` (with post-process/DLQ manual offset commits when stable), `KAFKA_AUTO_OFFSET_RESET`, and `EVENT_DEDUP_TTL_SECONDS`, plus `idempotency` telemetry on `GET /research/policy`.
+  - Verified with 15 unit tests (`tests/test_kafka_dlq.py`, `tests/test_kafka_idempotency.py`) and live Postgres + Kafka replay verification.
+  - *Next:* Step 3 (schema versioning / contract registry) → Phase 3 blueprint.
+
+- **[Checkpoint 5 (step 1 committed) — Kafka Resiliency: Step 1 Dead Letter Queue]** *(2026-12-26, commit `ba66416`)*
   - Added `DeadLetterEvent` envelope and `research.events.dlq` (`KAFKA_DLQ_TOPIC`) routing in `src/core/events.py` (`ResearchEventBus._handle_raw_message` / `_record_dlq`) and `a2a-server/src/a2a_server/events.py` (`SubagentEventPublisher._record_dlq`).
   - Consumer decode/JSON/schema/null failures forward to `research.events.dlq` and buffer locally (`deque(maxlen=200)`) without crashing the consumer loop; publish serialization errors forward to the DLQ topic, while broker outages buffer locally to avoid double timeouts.
   - Added `GET /research/dlq`, A2A `GET /events/dlq`, and DLQ status fields on `GET /research/policy` and A2A `GET /health`. Verified with 7 unit tests in `tests/test_kafka_dlq.py`.

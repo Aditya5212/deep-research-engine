@@ -118,16 +118,18 @@ class ResumeRequest(BaseModel):
 
 @router.get("/policy")
 async def research_policy() -> dict[str, Any]:
-    """Return available autonomy levels, defaults, and Kafka stream/DLQ status."""
+    """Return available autonomy levels, defaults, and Kafka stream/DLQ/idempotency status."""
     return {
         "default_autonomy_level": DEFAULT_AUTONOMY_LEVEL.value,
         "default_max_tool_calls": DEFAULT_MAX_TOOL_CALLS,
         "autonomy_levels": list_autonomy_options(),
         "kafka_connected": event_bus.kafka_connected,
         "kafka_topic": event_bus.topic,
+        "kafka_consumer_group": event_bus.consumer_group,
         "kafka_dlq_topic": event_bus.dlq_topic,
         "kafka_dlq_count": event_bus.dlq_count,
         "kafka_dlq_total": event_bus.dlq_total,
+        "idempotency": event_bus.idempotency_stats(),
     }
 
 
