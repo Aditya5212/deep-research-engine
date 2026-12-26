@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.core.events import event_bus
+from src.core.schemas import schema_registry
 from src.core.policy import (
     DEFAULT_AUTONOMY_LEVEL,
     DEFAULT_MAX_TOOL_CALLS,
@@ -130,7 +131,42 @@ async def research_policy() -> dict[str, Any]:
         "kafka_dlq_count": event_bus.dlq_count,
         "kafka_dlq_total": event_bus.dlq_total,
         "idempotency": event_bus.idempotency_stats(),
+        "schemas": schema_registry.summary(),
     }
+
+
+@router.get("/schemas")
+async def list_schemas() -> dict[str, Any]:
+    """Export all versioned Kafka event JSON Schemas from the embedded registry."""
+    return schema_registry.export_manifest()
+
+
+@router.get("/schemas/{subject}")
+async def get_subject_schemas(subject: str) -> dict[str, Any]:
+    """List all registered versions and JSON Schemas for a specific event subject."""
+    versions = schema_registry.list_versions(subject)
+    if not versions:
+        raise HTTPException(status_code=404, detail=f"Unknown schema subject: {subject}")
+    return {
+        "subject": subject,
+        "latest_version": versions[-1],
+        "versions": [
+            schema_registry.get(subject, v).model_dump()  # type: ignore[union-attr]
+            for v in versions
+        ],
+    }
+
+
+@router.get("/schemas/{subject}/{version}")
+async def get_schema_version(subject: str, version: str) -> dict[str, Any]:
+    """Return the exact JSON Schema contract for a subject and version."""
+    reg = schema_registry.get(subject, version)
+    if reg is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Schema not found for subject={subject!r}, version={version!r}",
+        )
+    return reg.model_dump()
 
 
 @router.get("/dlq")

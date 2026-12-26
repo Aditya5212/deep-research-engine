@@ -19,6 +19,24 @@ logger = get_logger("a2a.events")
 DEFAULT_BOOTSTRAP = "localhost:9092"
 DEFAULT_TOPIC = "research.events"
 DEFAULT_DLQ_TOPIC = "research.events.dlq"
+SCHEMA_VERSION = "1.0"
+KNOWN_EVENT_TYPES = frozenset(
+    {
+        "run_started",
+        "planning",
+        "delegation_started",
+        "subagent_started",
+        "tool_started",
+        "tool_finished",
+        "tool_error",
+        "hitl_required",
+        "hitl_resolved",
+        "subagent_completed",
+        "synthesizing",
+        "run_completed",
+        "error",
+    }
+)
 _DLQ_BUFFER_SIZE = 200
 _MAX_DLQ_PAYLOAD_CHARS = 8192
 
@@ -75,6 +93,7 @@ class SubagentEventPublisher:
         send_to_kafka: bool = False,
     ) -> dict[str, Any]:
         entry: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
             "dlq_id": uuid.uuid4().hex,
             "original_topic": self.topic,
             "partition": None,
@@ -162,16 +181,25 @@ class SubagentEventPublisher:
         if not thread_id or self._producer is None:
             return
         payload = {
+            "schema_version": SCHEMA_VERSION,
             "event_id": uuid.uuid4().hex,
             "thread_id": thread_id,
             "run_id": run_id,
             "source": f"subagent:{domain}",
             "event_type": event_type,
             "message": message,
-            "data": data or {},
+            "data": data if data is not None else {},
             "timestamp": datetime.now(UTC).isoformat(),
         }
         try:
+            if event_type not in KNOWN_EVENT_TYPES:
+                raise ValueError(
+                    f"Unknown event_type {event_type!r} (schema v{SCHEMA_VERSION})"
+                )
+            if not isinstance(payload["data"], dict):
+                raise TypeError(
+                    f"Event data must be a dict, got {type(payload['data']).__name__}"
+                )
             raw_bytes = json.dumps(payload).encode("utf-8")
             await self._producer.send_and_wait(
                 self.topic,

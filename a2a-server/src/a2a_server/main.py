@@ -132,8 +132,11 @@ def root():
 
 @app.get("/health")
 def health():
+    from a2a_server.events import SCHEMA_VERSION
+
     return {
         "status": "ok",
+        "event_schema_version": SCHEMA_VERSION,
         "kafka_dlq_topic": event_publisher.dlq_topic,
         "kafka_dlq_count": event_publisher.dlq_count,
         "kafka_dlq_total": event_publisher.dlq_total,

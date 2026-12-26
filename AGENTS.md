@@ -18,9 +18,9 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 | Layer | Path | Purpose |
 |---|---|---|
-| Core events & Kafka | `src/core/events.py`, `src/core/idempotency.py` | `EventType`, `ResearchEvent`, `DeadLetterEvent`, `ResearchEventBus` (Kafka + DLQ + SSE), `PostgresEventDeduplicator` / `InMemoryEventDeduplicator` |
+| Core events & Kafka | `src/core/events.py`, `src/core/idempotency.py`, `src/core/schemas.py` | `EventType`, `ResearchEvent`, `DeadLetterEvent`, `ResearchEventBus` (Kafka + DLQ + SSE), `PostgresEventDeduplicator` / `InMemoryEventDeduplicator`, `EventSchemaRegistry` |
 | Autonomy & policy | `src/core/policy.py` | `AutonomyLevel`, orchestrator interrupt rules |
-| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/dlq`, `/sessions`, `/plugins/*`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
+| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/dlq`, `/schemas`, `/sessions`, `/plugins/*`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
 | Launcher | `start_all.py` | Single cross-platform script launching MCP, A2A, Orchestrator, and Streamlit UI (`--with-docker`, `--no-ui`) |
 | Orchestrator service | `src/research/service.py` | Lifecycle events, unified orchestrator + sub-agent HITL resume, `RunMetadataCollector` |
 | Orchestrator agent | `src/research/agent.py` | Autonomy-cached DeepSeek agent (tools: `delegate_research_task`, `list_delegated_tasks`) |
@@ -31,7 +31,14 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 ## Checkpoint Log
 
-- **[Checkpoint 5 (in progress) — Kafka Resiliency: Step 2 Idempotent Consumers]** *(2026-12-27)*
+- **[Checkpoint 5 (complete) — Kafka Resiliency: Step 3 Schema Registry]** *(2026-12-27)*
+  - Added embedded versioned `EventSchemaRegistry` in `src/core/schemas.py` with canonical JSON Schema generation, deterministic SHA-256 `schema_id` fingerprints, backward-compatibility checks, and `UnsupportedSchemaVersionError` / `SchemaCompatibilityError`.
+  - Added `schema_version` (`"1.0"`) to `ResearchEvent`, `DeadLetterEvent`, and A2A `SubagentEventPublisher.emit()` (with pre-publish `KNOWN_EVENT_TYPES` and `dict` validation + DLQ capture).
+  - Wired registry validation into `ResearchEventBus._handle_raw_message()` (legacy unversioned events default to `"1.0"`; unknown versions route to `research.events.dlq`).
+  - Added `GET /research/schemas`, `GET /research/schemas/{subject}`, `GET /research/schemas/{subject}/{version}`, `schemas` summary on `GET /research/policy`, and `event_schema_version` on A2A `GET /health`.
+  - *Next:* Phase 3 blueprint (`ROADMAP.md`).
+
+- **[Checkpoint 5 (step 2 committed) — Kafka Resiliency: Step 2 Idempotent Consumers]** *(2026-12-27, commit `b25a409`)*
   - Added modular deduplication backends in `src/core/idempotency.py` (`EventDeduplicator` ABC, `InMemoryEventDeduplicator` O(1) LRU+TTL, `PostgresEventDeduplicator` using atomic `INSERT ... ON CONFLICT (event_id) DO NOTHING RETURNING event_id` on `processed_events` with L1 cache and graceful DB fallback).
   - Wired `PostgresEventDeduplicator` into `main.py` lifespan and `ResearchEventBus._claim_and_record()` (separating same-process `loopback_skipped` from true `duplicates_skipped`).
   - Added optional `KAFKA_CONSUMER_GROUP` (with post-process/DLQ manual offset commits when stable), `KAFKA_AUTO_OFFSET_RESET`, and `EVENT_DEDUP_TTL_SECONDS`, plus `idempotency` telemetry on `GET /research/policy`.

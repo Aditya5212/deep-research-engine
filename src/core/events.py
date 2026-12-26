@@ -21,6 +21,11 @@ from src.core.idempotency import (
     EventDeduplicator,
     InMemoryEventDeduplicator,
 )
+from src.core.schemas import (
+    DEFAULT_SCHEMA_VERSION,
+    EventSchemaRegistry,
+    schema_registry,
+)
 
 logger = logging.getLogger("deep_research_engine.events")
 
@@ -61,6 +66,7 @@ class EventType(str, Enum):
 class ResearchEvent(BaseModel):
     """Structured event emitted across orchestrator and A2A sub-agents."""
 
+    schema_version: str = Field(default=DEFAULT_SCHEMA_VERSION)
     event_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     thread_id: str
     run_id: str = ""
@@ -80,6 +86,7 @@ class ResearchEvent(BaseModel):
 class DeadLetterEvent(BaseModel):
     """Envelope for malformed or failed Kafka events routed to the Dead Letter Queue."""
 
+    schema_version: str = Field(default=DEFAULT_SCHEMA_VERSION)
     dlq_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     original_topic: str
     partition: int | None = None
@@ -94,6 +101,21 @@ class DeadLetterEvent(BaseModel):
 
     def to_kafka_bytes(self) -> bytes:
         return self.model_dump_json().encode("utf-8")
+
+
+# Register built-in event contracts on the embedded schema registry.
+schema_registry.register(
+    DEFAULT_TOPIC,
+    DEFAULT_SCHEMA_VERSION,
+    ResearchEvent,
+    description="Research lifecycle event emitted by orchestrator and A2A sub-agents.",
+)
+schema_registry.register(
+    DEFAULT_DLQ_TOPIC,
+    DEFAULT_SCHEMA_VERSION,
+    DeadLetterEvent,
+    description="Dead Letter Queue envelope for malformed or failed Kafka events.",
+)
 
 
 class ResearchEventBus:
@@ -113,12 +135,16 @@ class ResearchEventBus:
         deduplicator: EventDeduplicator | None = None,
         consumer_group: str | None = None,
         auto_offset_reset: str | None = None,
+        registry: EventSchemaRegistry | None = None,
+        schema_subject: str = DEFAULT_TOPIC,
     ) -> None:
         self.bootstrap_servers = bootstrap_servers or os.getenv(
             "KAFKA_BOOTSTRAP_SERVERS", DEFAULT_BOOTSTRAP
         )
         self.topic = topic or os.getenv("KAFKA_EVENTS_TOPIC", DEFAULT_TOPIC)
         self.dlq_topic = dlq_topic or os.getenv("KAFKA_DLQ_TOPIC", DEFAULT_DLQ_TOPIC)
+        self._schema_registry = registry or schema_registry
+        self._schema_subject = schema_subject
         configured_group = (
             consumer_group
             if consumer_group is not None
@@ -289,7 +315,8 @@ class ResearchEventBus:
                 raise TypeError(
                     f"Expected JSON object payload, got {type(payload).__name__}"
                 )
-            ev = ResearchEvent(**payload)
+            ev = self._schema_registry.validate(self._schema_subject, payload)
+            assert isinstance(ev, ResearchEvent)
             await self._claim_and_record(ev, origin="kafka_consume")
             return True
         except Exception as parse_exc:
