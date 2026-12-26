@@ -2261,7 +2261,9 @@ name = "mcp-server"
 version = "0.1.0"
 source = { editable = "mcp-server" }
 dependencies = [
+    { name = "fastapi" },
     { name = "fastmcp" },
+    { name = "httpx" },
     { name = "python-dotenv" },
     { name = "tavily-python" },
     { name = "uvicorn", extra = ["standard"] },
@@ -2269,7 +2271,9 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = ">=0.168.5" },
     { name = "fastmcp", specifier = ">=4.2.11" },
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "tavily-python", specifier = ">=0.8.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },

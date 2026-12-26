@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import (
@@ -17,6 +18,7 @@ from a2a_server.agent_executor import ResearchAgentExecutor
 from a2a_server.checkpointer import close_checkpointer
 from a2a_server.config import settings
 from a2a_server.events import event_publisher
+from a2a_server.plugins import plugin_manager
 
 # --- A2A Agent Card ---
 research_skill = AgentSkill(
@@ -56,6 +58,7 @@ handler = DefaultRequestHandler(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await event_publisher.start()
+    await plugin_manager.initialize()
     yield
     await close_agent()
     await close_checkpointer()
@@ -63,6 +66,63 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+class CustomPluginRequest(BaseModel):
+    id: str
+    name: str
+    url: str
+    description: str = ""
+    domains: list[str] = Field(default_factory=lambda: ["general"])
+    auto_connect: bool = True
+
+
+@app.get("/plugins")
+async def list_plugins():
+    return {"plugins": await plugin_manager.list_plugins()}
+
+
+@app.post("/plugins/{plugin_id}/connect")
+async def connect_plugin(plugin_id: str):
+    try:
+        return await plugin_manager.connect(plugin_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/plugins/{plugin_id}/disconnect")
+async def disconnect_plugin(plugin_id: str):
+    try:
+        return await plugin_manager.disconnect(plugin_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/plugins/custom")
+async def register_custom_plugin(body: CustomPluginRequest):
+    try:
+        return await plugin_manager.register_custom(
+            plugin_id=body.id,
+            name=body.name,
+            url=body.url,
+            description=body.description,
+            domains=body.domains,
+            auto_connect=body.auto_connect,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/plugins/{plugin_id}")
+async def delete_custom_plugin(plugin_id: str):
+    try:
+        return await plugin_manager.remove_custom(plugin_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/")

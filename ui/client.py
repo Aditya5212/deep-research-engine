@@ -118,3 +118,40 @@ class OrchestratorClient:
 
     def get_history(self, thread_id: str) -> list[dict[str, Any]]:
         return self._request("GET", f"/research/session/{thread_id}/history")
+
+    # -- MCP Plugin management (proxied via orchestrator to A2A sub-agents) --
+
+    def get_plugins(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/research/plugins").get("plugins", [])
+
+    def connect_plugin(self, plugin_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/research/plugins/{plugin_id}/connect")
+
+    def disconnect_plugin(self, plugin_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/research/plugins/{plugin_id}/disconnect")
+
+    def add_custom_plugin(
+        self,
+        *,
+        plugin_id: str,
+        name: str,
+        url: str,
+        domains: list[str],
+        description: str = "",
+        auto_connect: bool = True,
+    ) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            "/research/plugins/custom",
+            json={
+                "id": plugin_id,
+                "name": name,
+                "url": url,
+                "domains": domains,
+                "description": description,
+                "auto_connect": auto_connect,
+            },
+        )
+
+    def remove_custom_plugin(self, plugin_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/research/plugins/{plugin_id}")

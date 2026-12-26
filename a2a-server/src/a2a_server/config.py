@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     # Tavily (passed through to MCP server)
     tavily_api_key: str = ""
 
-    # Standalone MCP server URL
+    # Standalone MCP server URLs
     mcp_server_url: str = "http://localhost:8001/mcp"
+    mcp_plugin_server_url: str = "http://localhost:8001"
 
     # Kafka event streaming
     kafka_bootstrap_servers: str = "localhost:9092"

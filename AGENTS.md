@@ -24,13 +24,20 @@ Living guide for humans and coding agents working on this repository. Updated at
 | Orchestrator service | `src/research/service.py` | Lifecycle events, unified orchestrator + sub-agent HITL resume, `RunMetadataCollector` |
 | Orchestrator agent | `src/research/agent.py` | Autonomy-cached DeepSeek agent (tools: `delegate_research_task`, `list_delegated_tasks`) |
 | A2A client tool | `src/research/delegate_tool.py` | A2A 1.0 client, `TASK_STATE_INPUT_REQUIRED` propagation |
-| A2A sub-agent | `a2a-server/src/a2a_server/` | Domain agents, `ToolBudgetAndEventMiddleware`, sub-agent HITL, Kafka publisher |
-| MCP server | `mcp-server/` | Standalone FastMCP 4 Streamable HTTP server (`:8001/mcp`) |
-| UI | `ui/` | Isolated pure-Python Streamlit HTTP client (`uv run --extra ui streamlit run ui/app.py`) |
+| A2A sub-agent | `a2a-server/src/a2a_server/` | Domain agents, `MCPPluginManager`, `ToolBudgetAndEventMiddleware`, sub-agent HITL, Kafka publisher |
+| MCP plugin server | `mcp-server/` | FastMCP 4 plugins: `/arxiv/mcp`, `/github/mcp`, `/sec/mcp`, `/tavily/mcp`, legacy `/mcp`, `/plugins` manifest |
+| UI | `ui/` | Isolated pure-Python Streamlit HTTP client with live Kafka event timeline & MCP plugin toggles (`uv run --extra ui streamlit run ui/app.py`) |
 
 ## Checkpoint Log
 
-- **[Checkpoint 1 — Phase A/C Core Complete]** *(2026-12-26)*
+- **[Checkpoint 2 — Phase D Pluggable Knowledge MCPs Complete]** *(2026-12-26)*
+  - Split `mcp-server/` into modular read-only tool providers (`src/tools/{arxiv,github,sec_edgar,tavily}_tools.py`) mounted as independent FastMCP 4 Streamable HTTP plugins (`/arxiv/mcp`, `/github/mcp`, `/sec/mcp`, `/tavily/mcp`) plus `/plugins` manifest and backward-compatible `/mcp`.
+  - Added `MCPPluginManager` (`a2a-server/src/a2a_server/plugins.py`) managing live per-plugin `MCPAdapter` sessions so users can **connect / disconnect** built-in or custom HTTP MCP plugins at runtime (zero restart required).
+  - Proxied plugin control routes through orchestrator (`/research/plugins/*`) so the UI stays single-endpoint and MCP remains strictly sub-agent-only.
+  - Added **MCP Plugins** connect/disconnect controls and custom plugin registration form to the Streamlit sidebar (`ui/app.py`).
+  - *Next:* Phase 3 (B) — dedicated Markdown report download & structured source cards.
+
+- **[Checkpoint 1 — Phase A/C Core Complete]** *(2026-12-26, commit `04754a6`)*
   - Added Kafka `ResearchEventBus` (`research.events`) + SSE `/stream` + polling `/events` with in-memory fallback.
   - Added `AutonomyLevel` (`supervised` / `balanced` / `autonomous`) and `max_tool_calls` budget enforcement across orchestrator and sub-agents.
   - Removed direct `MCPAdapter` usage from the orchestrator — MCP tools now live exclusively on A2A sub-agents.

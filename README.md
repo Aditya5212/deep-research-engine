@@ -138,18 +138,21 @@ Make sure `AGENT_URL` in `.env` points to that URL.
 
 ---
 
-## MCP tools (Tavily)
+## MCP Knowledge Plugins (Read-Only)
 
-These tools are provided by the standalone MCP server and are available to both
-the A2A server and the orchestrator:
+`mcp-server/` mounts each provider as an independent Streamable HTTP plugin so
+users can **connect and disconnect** plugins live from the Streamlit UI (or via
+`/research/plugins/*`) without restarting:
 
-- `tavily_search`
-- `tavily_extract`
-- `tavily_crawl`
-- `tavily_map`
-- `tavily_research`
+| Plugin | Endpoint | Cost / Key | Tools |
+|---|---|---|---|
+| **arXiv** | `/arxiv/mcp` | Free, no key | `arxiv_search`, `arxiv_get_paper` |
+| **GitHub** | `/github/mcp` | Free (optional `GITHUB_TOKEN`) | `github_search_repos`, `github_get_readme`, `github_search_code` |
+| **SEC EDGAR** | `/sec/mcp` | Free (`SEC_USER_AGENT`) | `sec_search_companies`, `sec_get_filings`, `sec_get_company_facts` |
+| **Tavily** | `/tavily/mcp` | Paid (`TAVILY_API_KEY`) | `tavily_search`, `tavily_extract`, `tavily_crawl`, `tavily_map`, `tavily_research` |
 
-See the full tool reference and examples in [mcp-server/README.md](mcp-server/README.md).
+The legacy unified endpoint remains available at `http://localhost:8001/mcp`.
+See the Tavily parameter reference in [mcp-server/README.md](mcp-server/README.md).
 
 ---
 

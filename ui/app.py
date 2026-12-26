@@ -281,6 +281,65 @@ def _render_hitl_panel(client: OrchestratorClient, thread_id: str) -> None:
         st.rerun()
 
 
+def _render_plugins_sidebar(client: OrchestratorClient) -> None:
+    st.subheader("MCP Plugins")
+    try:
+        plugins = client.get_plugins()
+    except OrchestratorClientError as exc:
+        st.caption(f"Plugins unavailable: {exc}")
+        return
+
+    for p in plugins:
+        pid = p.get("id", "")
+        name = p.get("name", pid)
+        connected = bool(p.get("connected", False))
+        free = bool(p.get("free", True))
+        tools = p.get("tools") or []
+        tier = "FREE" if free else "PAID"
+        status_dot = "🟢" if connected else "⚪"
+        c1, c2 = st.columns([3, 2])
+        c1.markdown(f"{status_dot} **{name}** `{tier}`")
+        if tools:
+            c1.caption(f"{len(tools)} tools · {', '.join(p.get('domains', []))}")
+        if p.get("error"):
+            c1.caption(f"⚠️ {p['error'][:80]}")
+        btn_label = "Disconnect" if connected else "Connect"
+        if c2.button(btn_label, key=f"plugin-toggle-{pid}", use_container_width=True):
+            try:
+                if connected:
+                    client.disconnect_plugin(pid)
+                else:
+                    client.connect_plugin(pid)
+                st.rerun()
+            except OrchestratorClientError as exc:
+                st.error(str(exc))
+
+    with st.expander("Add Custom MCP Plugin"):
+        with st.form("custom-plugin-form", clear_on_submit=True):
+            cp_id = st.text_input("Plugin ID", placeholder="e.g. pubmed")
+            cp_name = st.text_input("Display Name", placeholder="e.g. PubMed")
+            cp_url = st.text_input("Streamable HTTP URL", placeholder="http://localhost:8005/mcp")
+            cp_domains = st.multiselect(
+                "Domains",
+                options=["tech", "finance", "medical", "legal", "general"],
+                default=["general"],
+            )
+            if st.form_submit_button("Add & Connect", use_container_width=True):
+                if cp_id and cp_url:
+                    try:
+                        client.add_custom_plugin(
+                            plugin_id=cp_id,
+                            name=cp_name or cp_id,
+                            url=cp_url,
+                            domains=cp_domains or ["general"],
+                        )
+                        st.rerun()
+                    except OrchestratorClientError as exc:
+                        st.error(str(exc))
+                else:
+                    st.warning("Provide both Plugin ID and URL.")
+
+
 def main() -> None:
     _init_session_state()
 
@@ -335,6 +394,9 @@ def main() -> None:
             "Allow paid Tavily web search",
             key="include_tavily",
         )
+
+        st.divider()
+        _render_plugins_sidebar(client)
 
         st.divider()
         thread_id = st.text_input("Session Thread ID", key="thread_id")

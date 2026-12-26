@@ -1,5 +1,7 @@
+import os
 from typing import Any, Literal
 
+import httpx
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -212,3 +214,64 @@ async def session_state(thread_id: str, checkpoint_id: str | None = None):
 async def session_history(thread_id: str):
     """Get the full state history (all checkpoints) for a session/thread."""
     return await get_thread_history(thread_id)
+
+
+# ---------------------------------------------------------------------------
+# Sub-agent MCP plugin management proxy (keeps MCP strictly on A2A sub-agents)
+# ---------------------------------------------------------------------------
+
+def _a2a_base_url() -> str:
+    agent_url = os.getenv("AGENT_URL", "http://localhost:8002/agent/").rstrip("/")
+    return agent_url.removesuffix("/agent")
+
+
+class CustomPluginRequest(BaseModel):
+    id: str
+    name: str
+    url: str
+    description: str = ""
+    domains: list[str] = Field(default_factory=lambda: ["general"])
+    auto_connect: bool = True
+
+
+async def _proxy_a2a(method: str, path: str, json_body: dict[str, Any] | None = None) -> Any:
+    url = f"{_a2a_base_url()}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.request(method, url, json=json_body)
+            resp.raise_for_status()
+            return resp.json()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=exc.response.text) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail=f"A2A server unreachable: {exc}") from exc
+
+
+@router.get("/plugins")
+async def list_plugins() -> dict[str, Any]:
+    """List MCP knowledge plugins registered on the A2A sub-agent server."""
+    return await _proxy_a2a("GET", "/plugins")
+
+
+@router.post("/plugins/{plugin_id}/connect")
+async def connect_plugin(plugin_id: str) -> dict[str, Any]:
+    """Connect an MCP plugin on the A2A sub-agent server."""
+    return await _proxy_a2a("POST", f"/plugins/{plugin_id}/connect")
+
+
+@router.post("/plugins/{plugin_id}/disconnect")
+async def disconnect_plugin(plugin_id: str) -> dict[str, Any]:
+    """Disconnect an MCP plugin on the A2A sub-agent server."""
+    return await _proxy_a2a("POST", f"/plugins/{plugin_id}/disconnect")
+
+
+@router.post("/plugins/custom")
+async def register_custom_plugin(body: CustomPluginRequest) -> dict[str, Any]:
+    """Register (and optionally connect) a custom HTTP MCP server plugin on the A2A server."""
+    return await _proxy_a2a("POST", "/plugins/custom", json_body=body.model_dump())
+
+
+@router.delete("/plugins/{plugin_id}")
+async def remove_custom_plugin(plugin_id: str) -> dict[str, Any]:
+    """Disconnect and remove a custom MCP plugin."""
+    return await _proxy_a2a("DELETE", f"/plugins/{plugin_id}")

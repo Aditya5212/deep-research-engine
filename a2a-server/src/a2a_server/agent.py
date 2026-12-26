@@ -6,7 +6,6 @@ from typing import AsyncGenerator
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware
-from langchain.mcp import MCPAdapter
 from langchain_core.messages import ToolMessage
 from langchain_openai import ChatOpenAI
 
@@ -14,17 +13,14 @@ from a2a_server.app_logger import get_logger
 from a2a_server.checkpointer import get_checkpointer
 from a2a_server.config import settings
 from a2a_server.events import event_publisher
+from a2a_server.plugins import plugin_manager
 from a2a_server.policy import (
     DEFAULT_AUTONOMY_LEVEL,
     DEFAULT_MAX_TOOL_CALLS,
     AutonomyLevel,
     build_subagent_interrupts,
-    filter_tools_for_domain,
     parse_autonomy_level,
 )
-
-# Standalone MCP server URL — set MCP_SERVER_URL in .env to override.
-MCP_SERVER_URL = settings.mcp_server_url
 
 logger = get_logger("a2a.agent")
 
@@ -56,8 +52,7 @@ DOMAIN_PROMPTS = {
     ),
 }
 
-# Singleton native LangChain MCPAdapter (backed by FastMCP 4)
-_mcp_adapter: MCPAdapter | None = None
+# MCP plugin connections are managed dynamically by a2a_server.plugins.plugin_manager.
 
 
 def _extract_tool_call(request) -> tuple[str, dict, str]:
@@ -195,46 +190,25 @@ Always return valid JSON only:
 }}
 """
 
-    global _mcp_adapter
-    if _mcp_adapter is None:
-        logger.info("[MCP] No active adapter — connecting to %s", MCP_SERVER_URL)
-        try:
-            _mcp_adapter = MCPAdapter(MCP_SERVER_URL)
-            await _mcp_adapter.__aenter__()
-            logger.info("[MCP] MCPAdapter connected to standalone MCP server")
-        except Exception as exc:
-            _mcp_adapter = None
-            logger.error(
-                "[MCP] MCPAdapter initialization failed: %s: %s\n%s",
-                type(exc).__name__,
-                exc,
-                traceback.format_exc(),
-            )
-            raise RuntimeError(f"MCP server initialization failed: {exc}") from exc
-    else:
-        logger.debug("[MCP] Reusing existing MCPAdapter session")
-
     try:
-        all_tools = await _mcp_adapter.list_tools()
-        tools = filter_tools_for_domain(all_tools, domain, include_tavily=include_tavily)
+        tools = await plugin_manager.get_tools(domain=domain, include_tavily=include_tavily)
         tool_names = [t.name for t in tools]
         logger.info(
-            "[MCP] Domain=%s autonomy=%s include_tavily=%s | selected %d/%d tools: %s",
+            "[PLUGINS] Domain=%s autonomy=%s include_tavily=%s | active tools (%d): %s",
             domain,
             autonomy.value,
             include_tavily,
             len(tools),
-            len(all_tools),
             tool_names,
         )
     except Exception as exc:
         logger.error(
-            "[MCP] list_tools failed: %s: %s\n%s",
+            "[PLUGINS] get_tools failed: %s: %s\n%s",
             type(exc).__name__,
             exc,
             traceback.format_exc(),
         )
-        raise RuntimeError(f"Failed to load MCP tools: {exc}") from exc
+        raise RuntimeError(f"Failed to load MCP plugin tools: {exc}") from exc
 
     try:
         checkpointer = await get_checkpointer()
@@ -318,16 +292,6 @@ async def researcher_agent_context(
 
 
 async def close_agent() -> None:
-    """Close the MCPAdapter session if it was initialized."""
-    global _mcp_adapter
-    if _mcp_adapter is None:
-        return
-    try:
-        await _mcp_adapter.__aexit__(None, None, None)
-        logger.info("[MCP] MCPAdapter closed")
-    except Exception as exc:
-        logger.warning(
-            "[MCP] MCPAdapter close failed: %s: %s", type(exc).__name__, exc
-        )
-    finally:
-        _mcp_adapter = None
+    """Close all active MCP plugin sessions cleanly."""
+    await plugin_manager.close_all()
+    logger.info("[PLUGINS] All MCP plugin sessions closed")
