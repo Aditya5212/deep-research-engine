@@ -1,0 +1,38 @@
+# AGENTS.md — Deep Research Engine
+
+Living guide for humans and coding agents working on this repository. Updated at each implementation checkpoint.
+
+## Architecture Invariants
+
+1. **Sub-agent-only MCP**: External knowledge MCP tools (`arXiv`, `GitHub`, `SEC EDGAR`, `Tavily`) are wired **exclusively** to `a2a-server` domain sub-agents. The main orchestrator (`src/research/`) must **never** connect directly to MCP tools — it only plans, delegates via `delegate_research_task`, enforces autonomy/budgets, surfaces HITL interrupts, and synthesizes cited reports.
+2. **Two-tier HITL & Autonomy Levels**: Both orchestrator and sub-agents enforce `AutonomyLevel` (`supervised` | `balanced` | `autonomous`):
+   - `supervised`: HITL before every delegation and every sub-agent tool call.
+   - `balanced` *(default)*: HITL before orchestrator delegation and before expensive/broad sub-agent tools (`tavily_extract`, `tavily_crawl`, `tavily_research`). Free knowledge MCPs and `tavily_search` auto-run within budget.
+   - `autonomous`: Auto-approves delegations and tools within `max_tool_calls`; pauses only for `tavily_crawl` / `tavily_research`.
+3. **Kafka Event Streaming (`research.events`)**: Orchestrator (`src/core/events.py`) and A2A sub-agents (`a2a-server/src/a2a_server/events.py`) publish typed `ResearchEvent` payloads keyed by the orchestrator's `thread_id`. Orchestrator serves SSE on `GET /research/session/{thread_id}/stream` (plus polling `GET /research/session/{thread_id}/events`) with graceful in-memory fallback when Kafka is unavailable.
+4. **Read-Only Knowledge MCPs Only**: New MCP providers (`arXiv`, `GitHub`, `SEC EDGAR`) must expose **free, read-only knowledge search** tools only — no write, PR, issue, or account-management actions.
+5. **Windows `psycopg` Event Loop Rule**: On Windows without `--reload`, `uvicorn 0.58+` defaults to `ProactorEventLoop`, which breaks `psycopg` async pooling. Always start via `uv run python main.py` / `uv run a2a-start` (which select `SelectorEventLoop` on `win32`) or pass `--reload`.
+6. **Zero Secret Exposure**: Never hardcode or commit API keys; keep `.env` files ignored and document all env vars in `.env.example`.
+
+## Key Modules
+
+| Layer | Path | Purpose |
+|---|---|---|
+| Core events & Kafka | `src/core/events.py` | `EventType`, `ResearchEvent`, `ResearchEventBus` (Kafka + local SSE fallback) |
+| Autonomy & policy | `src/core/policy.py` | `AutonomyLevel`, orchestrator interrupt rules |
+| Orchestrator API | `src/research/controller.py` | `/research/policy`, `/chat`, `/session/{id}/{stream,events,interrupts,resume,state,history}` |
+| Orchestrator service | `src/research/service.py` | Lifecycle events, unified orchestrator + sub-agent HITL resume, `RunMetadataCollector` |
+| Orchestrator agent | `src/research/agent.py` | Autonomy-cached DeepSeek agent (tools: `delegate_research_task`, `list_delegated_tasks`) |
+| A2A client tool | `src/research/delegate_tool.py` | A2A 1.0 client, `TASK_STATE_INPUT_REQUIRED` propagation |
+| A2A sub-agent | `a2a-server/src/a2a_server/` | Domain agents, `ToolBudgetAndEventMiddleware`, sub-agent HITL, Kafka publisher |
+| MCP server | `mcp-server/` | Standalone FastMCP 4 Streamable HTTP server (`:8001/mcp`) |
+| UI | `ui/` | Isolated pure-Python Streamlit HTTP client (`uv run --extra ui streamlit run ui/app.py`) |
+
+## Checkpoint Log
+
+- **[Checkpoint 1 — Phase A/C Core Complete]** *(2026-12-26)*
+  - Added Kafka `ResearchEventBus` (`research.events`) + SSE `/stream` + polling `/events` with in-memory fallback.
+  - Added `AutonomyLevel` (`supervised` / `balanced` / `autonomous`) and `max_tool_calls` budget enforcement across orchestrator and sub-agents.
+  - Removed direct `MCPAdapter` usage from the orchestrator — MCP tools now live exclusively on A2A sub-agents.
+  - Enabled A2A `astream()` live step/tool streaming and two-tier HITL propagation (`TASK_STATE_INPUT_REQUIRED` → orchestrator → UI → sub-agent `Command(resume=...)`).
+  - *Next:* Phase 2 — add modular free read-only knowledge MCPs (`arXiv`, `GitHub`, `SEC EDGAR`) inside `mcp-server/src/tools/`.

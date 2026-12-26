@@ -51,6 +51,7 @@ version = "0.1.0"
 source = { editable = "a2a-server" }
 dependencies = [
     { name = "a2a-sdk" },
+    { name = "aiokafka" },
     { name = "fastapi" },
     { name = "fastmcp" },
     { name = "httpx" },
@@ -71,6 +72,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "a2a-sdk", specifier = ">=1.4.1" },
+    { name = "aiokafka", specifier = ">=0.15.0" },
     { name = "fastapi", specifier = ">=0.168.5" },
     { name = "fastmcp", specifier = ">=4.2.11" },
     { name = "httpx", specifier = ">=0.29.0" },

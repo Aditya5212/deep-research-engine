@@ -1,8 +1,15 @@
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
+from src.core.events import event_bus
+from src.core.policy import (
+    DEFAULT_AUTONOMY_LEVEL,
+    DEFAULT_MAX_TOOL_CALLS,
+    list_autonomy_options,
+)
 from src.research.service import (
     TransientAPIError,
     chat_with_agent,
@@ -22,6 +29,9 @@ router = APIRouter(prefix="/research", tags=["research"])
 class ChatRequest(BaseModel):
     message: str
     thread_id: str = "default"
+    autonomy_level: Literal["supervised", "balanced", "autonomous"] = DEFAULT_AUTONOMY_LEVEL.value
+    max_tool_calls: int = Field(default=DEFAULT_MAX_TOOL_CALLS, ge=1, le=50)
+    include_tavily: bool = True
 
 
 class ActionRequest(BaseModel):
@@ -44,22 +54,26 @@ class HITLRequestValue(BaseModel):
 
 
 class InterruptValue(BaseModel):
-    """A single pending HITL interrupt."""
+    """A single pending HITL interrupt (from orchestrator or a domain sub-agent)."""
     id: str
     value: HITLRequestValue
+    source: str = "orchestrator"
+    context_id: str | None = None
+    task_id: str | None = None
 
 
 class RunMetadata(BaseModel):
     """Execution metadata collected from the agent run via LangChain callbacks."""
-    usage: dict[str, Any] = {}       # input_tokens, output_tokens, total_tokens
-    llm_calls: int = 0               # number of LLM inference steps
-    tool_calls: list[dict[str, Any]] = []  # per-tool: name, input, elapsed_s, error
-    elapsed_s: float = 0.0           # total wall-clock seconds for the run
+    usage: dict[str, Any] = {}
+    llm_calls: int = 0
+    tool_calls: list[dict[str, Any]] = []
+    elapsed_s: float = 0.0
 
 
 class ChatResponse(BaseModel):
     reply: str | None = None
     thread_id: str
+    run_id: str | None = None
     interrupted: bool = False
     interrupts: list[InterruptValue] = []
     metadata: RunMetadata = RunMetadata()
@@ -89,33 +103,37 @@ class RejectDecision(BaseModel):
 
 
 class ResumeRequest(BaseModel):
-    """Human decisions for all pending action_requests in the current interrupt.
-
-    Provide one decision per ``action_request`` listed in the interrupt value.
-    Each decision must be one of ``ApproveDecision``, ``EditDecision``, or
-    ``RejectDecision``.
-    """
+    """Human decisions for all pending action_requests in the current interrupt."""
     decisions: list[ApproveDecision | EditDecision | RejectDecision]
+    context_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
+@router.get("/policy")
+async def research_policy() -> dict[str, Any]:
+    """Return available autonomy levels, defaults, and Kafka stream status."""
+    return {
+        "default_autonomy_level": DEFAULT_AUTONOMY_LEVEL.value,
+        "default_max_tool_calls": DEFAULT_MAX_TOOL_CALLS,
+        "autonomy_levels": list_autonomy_options(),
+        "kafka_connected": event_bus.kafka_connected,
+        "kafka_topic": event_bus.topic,
+    }
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest) -> ChatResponse:
-    """Send a message to the deep research agent.
-
-    If the agent triggers a Human-in-the-Loop checkpoint (e.g., for
-    ``delegate_research_task``, ``tavily_extract``, or ``tavily_crawl``), the response
-    will have ``interrupted=True`` and ``interrupts`` populated with the pending
-    action requests.  Use ``POST /research/session/{thread_id}/resume`` to
-    provide decisions and continue execution.
-    """
+    """Send a message to the orchestrator agent (MCP tools live on sub-agents only)."""
     try:
         result = await chat_with_agent(
             message=request.message,
             thread_id=request.thread_id,
+            autonomy_level=request.autonomy_level,
+            max_tool_calls=request.max_tool_calls,
+            include_tavily=request.include_tavily,
         )
     except TransientAPIError as exc:
         raise HTTPException(
@@ -125,37 +143,49 @@ async def chat(request: ChatRequest) -> ChatResponse:
     return ChatResponse(
         reply=result["reply"],
         thread_id=request.thread_id,
+        run_id=result.get("run_id"),
         interrupted=result["interrupted"],
         interrupts=[InterruptValue(**i) for i in result["interrupts"]],
         metadata=RunMetadata(**result.get("metadata", {})),
     )
 
 
+@router.get("/session/{thread_id}/events")
+async def session_events(thread_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Return recent structured progress events for a session (polling fallback)."""
+    return [ev.model_dump() for ev in event_bus.get_recent(thread_id, limit=limit)]
+
+
+@router.get("/session/{thread_id}/stream")
+async def session_stream(thread_id: str, replay: bool = True) -> StreamingResponse:
+    """Stream live research events for a session via Server-Sent Events (Kafka-backed)."""
+
+    async def _event_gen():
+        async for ev in event_bus.subscribe(thread_id, replay_recent=replay):
+            yield ev.to_sse()
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.get("/session/{thread_id}/interrupts", response_model=list[InterruptValue])
 async def session_interrupts(thread_id: str) -> list[InterruptValue]:
-    """Get any pending HITL interrupts for a session without invoking the agent.
-
-    Returns an empty list if the agent is not currently paused.
-    Each entry exposes the full ``HITLRequest`` (``action_requests`` +
-    ``review_configs``) so the caller knows exactly which tool calls are pending
-    and which decisions are allowed.
-    """
+    """Get pending orchestrator and sub-agent HITL interrupts without invoking the agent."""
     raw = await get_pending_interrupts(thread_id)
     return [InterruptValue(**i) for i in raw]
 
 
 @router.post("/session/{thread_id}/resume", response_model=ChatResponse)
 async def session_resume(thread_id: str, body: ResumeRequest) -> ChatResponse:
-    """Resume an interrupted agent session with human decisions.
-
-    Provide one decision per pending ``action_request`` in the interrupt.
-    The agent will continue executing after the approved/edited/rejected tool
-    calls and may pause again if another HITL checkpoint is reached.
-    """
+    """Resume an interrupted orchestrator or sub-agent session with human decisions."""
     try:
         result = await resume_agent(
             thread_id=thread_id,
             decisions=[d.model_dump() for d in body.decisions],
+            target_context_id=body.context_id,
         )
     except TransientAPIError as exc:
         raise HTTPException(
@@ -165,6 +195,7 @@ async def session_resume(thread_id: str, body: ResumeRequest) -> ChatResponse:
     return ChatResponse(
         reply=result["reply"],
         thread_id=thread_id,
+        run_id=result.get("run_id"),
         interrupted=result["interrupted"],
         interrupts=[InterruptValue(**i) for i in result["interrupts"]],
         metadata=RunMetadata(**result.get("metadata", {})),

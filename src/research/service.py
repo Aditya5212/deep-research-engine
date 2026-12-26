@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import time
+import uuid
 from typing import Any
 from uuid import UUID
 
@@ -8,7 +10,14 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
 from langgraph.types import Command
 
+from src.core.events import EventType, ResearchEvent, event_bus
+from src.core.policy import (
+    DEFAULT_AUTONOMY_LEVEL,
+    DEFAULT_MAX_TOOL_CALLS,
+    parse_autonomy_level,
+)
 from src.research.agent import agent_context
+from src.research.delegate_tool import invoke_a2a_subagent
 
 log = logging.getLogger(__name__)
 
@@ -18,13 +27,7 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 class RunMetadataCollector(BaseCallbackHandler):
-    """
-    Attached to every ainvoke() call via config["callbacks"].
-
-    Fires on every LLM call and tool execution inside the agent run,
-    giving cumulative token counts across all reasoning steps and a
-    structured log of every tool call with timing.
-    """
+    """Tracks cumulative token usage, LLM calls, and per-run_id tool timings."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -36,27 +39,21 @@ class RunMetadataCollector(BaseCallbackHandler):
         self.output_tokens: int = 0
         self.llm_calls: int = 0
 
-    # ── LLM hooks ─────────────────────────────────────────────────────────────
-
     def on_llm_start(self, serialized: dict, prompts: list[str], *, run_id: UUID, **kwargs: Any) -> None:
         self.llm_calls += 1
 
     def on_llm_end(self, response: LLMResult, *, run_id: UUID, **kwargs: Any) -> None:
-        # Path 1 — llm_output dict (OpenAI-compat style used by ChatNVIDIA)
         if response.llm_output:
             raw = response.llm_output.get("token_usage") or response.llm_output.get("usage") or {}
             self.input_tokens += raw.get("prompt_tokens", raw.get("input_tokens", 0))
             self.output_tokens += raw.get("completion_tokens", raw.get("output_tokens", 0))
             return
-        # Path 2 — usage_metadata on ChatGeneration (newer LangChain style)
         for gen_list in response.generations:
             for gen in gen_list:
                 um = getattr(getattr(gen, "message", None), "usage_metadata", None)
                 if um:
                     self.input_tokens += um.get("input_tokens", 0)
                     self.output_tokens += um.get("output_tokens", 0)
-
-    # ── Tool hooks ─────────────────────────────────────────────────────────────
 
     def on_tool_start(self, serialized: dict, input_str: str, *, run_id: UUID, **kwargs: Any) -> None:
         key = str(run_id)
@@ -85,8 +82,6 @@ class RunMetadataCollector(BaseCallbackHandler):
             entry["error"] = str(error)
             entry["elapsed_s"] = round(time.perf_counter() - t0, 3) if t0 is not None else None
 
-    # ── Export ─────────────────────────────────────────────────────────────────
-
     def to_metadata(self) -> dict[str, Any]:
         total = self.input_tokens + self.output_tokens
         return {
@@ -100,13 +95,14 @@ class RunMetadataCollector(BaseCallbackHandler):
             "elapsed_s": round(time.perf_counter() - self._t0, 3),
         }
 
+
 # ---------------------------------------------------------------------------
 # Transient error handling
 # ---------------------------------------------------------------------------
 
 _TRANSIENT_MARKERS = ("503", "429", "UNAVAILABLE", "Resource has been exhausted", "rate limit")
 _MAX_RETRIES = 3
-_RETRY_BASE_DELAY = 2.0  # seconds
+_RETRY_BASE_DELAY = 2.0
 
 
 class TransientAPIError(Exception):
@@ -119,11 +115,6 @@ def _is_transient(exc: BaseException) -> bool:
 
 
 async def _ainvoke_with_retry(agent, input_: Any, config: dict[str, Any]) -> RunMetadataCollector:
-    """Call agent.ainvoke with exponential-backoff retry for transient errors.
-
-    Injects a RunMetadataCollector into ``config["callbacks"]`` and returns it
-    so the caller can read accumulated token usage and tool call logs.
-    """
     collector = RunMetadataCollector()
     patched = {**config, "callbacks": [*config.get("callbacks", []), collector]}
     last_exc: BaseException | None = None
@@ -137,7 +128,10 @@ async def _ainvoke_with_retry(agent, input_: Any, config: dict[str, Any]) -> Run
                 delay = _RETRY_BASE_DELAY * (2 ** attempt)
                 log.warning(
                     "Transient API error (attempt %d/%d), retrying in %.1fs: %s",
-                    attempt + 1, _MAX_RETRIES, delay, exc,
+                    attempt + 1,
+                    _MAX_RETRIES,
+                    delay,
+                    exc,
                 )
                 if attempt < _MAX_RETRIES - 1:
                     await asyncio.sleep(delay)
@@ -147,7 +141,6 @@ async def _ainvoke_with_retry(agent, input_: Any, config: dict[str, Any]) -> Run
 
 
 def _extract_content(content: Any) -> str:
-    """Normalize message content to a plain string."""
     if isinstance(content, list):
         return " ".join(
             block.get("text", "") if isinstance(block, dict) else str(block)
@@ -156,87 +149,301 @@ def _extract_content(content: Any) -> str:
     return str(content)
 
 
-def _collect_interrupts(snapshot) -> list[dict[str, Any]]:
-    """Extract pending HITL interrupts from a state snapshot."""
+def _collect_all_interrupts(snapshot) -> list[dict[str, Any]]:
+    """Collect both orchestrator HITL interrupts and pending sub-agent interrupts."""
     interrupts: list[dict[str, Any]] = []
     for task in snapshot.tasks or []:
         for intr in task.interrupts or []:
-            interrupts.append({"id": intr.id, "value": intr.value})
+            interrupts.append(
+                {
+                    "id": intr.id,
+                    "value": intr.value,
+                    "source": "orchestrator",
+                    "context_id": None,
+                    "task_id": None,
+                }
+            )
+    pending_sub = (snapshot.values or {}).get("pending_subagent_interrupts") or {}
+    for ctx_id, entry in pending_sub.items():
+        if not entry:
+            continue
+        for intr in entry.get("interrupts") or []:
+            interrupts.append(
+                {
+                    "id": intr.get("id", uuid.uuid4().hex),
+                    "value": intr.get("value", {}),
+                    "source": entry.get("source", f"subagent:{entry.get('domain', 'general')}"),
+                    "context_id": ctx_id,
+                    "task_id": entry.get("task_id"),
+                }
+            )
     return interrupts
 
 
-async def chat_with_agent(message: str, thread_id: str = "default") -> dict[str, Any]:
-    """
-    Send a message to the base agent and return a structured response.
-
-    If the agent pauses to wait for human approval (HITL), the response will
-    have ``interrupted=True`` and a populated ``interrupts`` list.  The caller
-    should present the interrupt details to the user, collect a decision, and
-    then call :func:`resume_agent`.
-    """
-    config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
-    async with agent_context() as agent:
-        collector = await _ainvoke_with_retry(
-            agent,
-            {"messages": [{"role": "user", "content": message}]},
-            config,
-        )
-        snapshot = await agent.aget_state(config)
-
-    interrupts = _collect_interrupts(snapshot)
+async def _finalize_response(
+    *,
+    thread_id: str,
+    run_id: str,
+    snapshot,
+    collector: RunMetadataCollector,
+) -> dict[str, Any]:
+    interrupts = _collect_all_interrupts(snapshot)
+    metadata = collector.to_metadata()
     if interrupts:
-        return {"reply": None, "interrupted": True, "interrupts": interrupts, "metadata": collector.to_metadata()}
+        await event_bus.publish(
+            ResearchEvent(
+                thread_id=thread_id,
+                run_id=run_id,
+                source=interrupts[0].get("source", "orchestrator"),
+                event_type=EventType.HITL_REQUIRED,
+                message=f"Paused awaiting human approval ({len(interrupts)} interrupt(s))",
+                data={"count": len(interrupts), "sources": [i.get("source") for i in interrupts]},
+            )
+        )
+        return {
+            "reply": None,
+            "interrupted": True,
+            "interrupts": interrupts,
+            "metadata": metadata,
+            "run_id": run_id,
+        }
 
     messages = snapshot.values.get("messages", [])
     reply = _extract_content(messages[-1].content) if messages else ""
-    return {"reply": reply, "interrupted": False, "interrupts": [], "metadata": collector.to_metadata()}
+    await event_bus.publish(
+        ResearchEvent(
+            thread_id=thread_id,
+            run_id=run_id,
+            source="orchestrator",
+            event_type=EventType.RUN_COMPLETED,
+            message=f"Completed in {metadata['elapsed_s']}s",
+            data=metadata,
+        )
+    )
+    return {
+        "reply": reply,
+        "interrupted": False,
+        "interrupts": [],
+        "metadata": metadata,
+        "run_id": run_id,
+    }
+
+
+async def chat_with_agent(
+    message: str,
+    thread_id: str = "default",
+    *,
+    autonomy_level: str = DEFAULT_AUTONOMY_LEVEL.value,
+    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,
+    include_tavily: bool = True,
+) -> dict[str, Any]:
+    """Send a user message to the orchestrator and return reply or HITL interrupt."""
+    autonomy = parse_autonomy_level(autonomy_level)
+    run_id = uuid.uuid4().hex[:12]
+    config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+
+    await event_bus.publish(
+        ResearchEvent(
+            thread_id=thread_id,
+            run_id=run_id,
+            source="orchestrator",
+            event_type=EventType.RUN_STARTED,
+            message=f"Started research ({autonomy.value}, budget={max_tool_calls})",
+            data={
+                "autonomy_level": autonomy.value,
+                "max_tool_calls": max_tool_calls,
+                "include_tavily": include_tavily,
+            },
+        )
+    )
+
+    try:
+        async with agent_context(autonomy_level=autonomy) as agent:
+            collector = await _ainvoke_with_retry(
+                agent,
+                {
+                    "messages": [{"role": "user", "content": message}],
+                    "autonomy_level": autonomy.value,
+                    "max_tool_calls": max_tool_calls,
+                    "include_tavily": include_tavily,
+                    "run_id": run_id,
+                },
+                config,
+            )
+            snapshot = await agent.aget_state(config)
+    except Exception as exc:
+        await event_bus.publish(
+            ResearchEvent(
+                thread_id=thread_id,
+                run_id=run_id,
+                source="orchestrator",
+                event_type=EventType.ERROR,
+                message=f"Run failed: {type(exc).__name__}",
+                data={"error": str(exc)},
+            )
+        )
+        raise
+
+    return await _finalize_response(
+        thread_id=thread_id,
+        run_id=run_id,
+        snapshot=snapshot,
+        collector=collector,
+    )
 
 
 async def get_pending_interrupts(thread_id: str) -> list[dict[str, Any]]:
-    """Return any pending HITL interrupts for *thread_id* without invoking the agent."""
+    """Return pending orchestrator + sub-agent HITL interrupts without invoking the agent."""
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
     async with agent_context() as agent:
         snapshot = await agent.aget_state(config)
-    return _collect_interrupts(snapshot)
+    return _collect_all_interrupts(snapshot)
 
 
 async def resume_agent(
     thread_id: str,
     decisions: list[dict[str, Any]],
+    *,
+    target_context_id: str | None = None,
 ) -> dict[str, Any]:
-    """
-    Resume an interrupted agent with human decisions.
-
-    Each entry in *decisions* must be one of::
-
-        {"type": "approve"}
-        {"type": "edit", "edited_action": {"name": "<tool>", "args": {...}}}
-        {"type": "reject", "message": "<optional reason>"}
-
-    The number of decisions must match the number of pending action_requests
-    reported in the interrupt value.
-    """
+    """Resume either an orchestrator HITL interrupt or a paused sub-agent HITL interrupt."""
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
     async with agent_context() as agent:
+        snapshot = await agent.aget_state(config)
+        state_vals = snapshot.values or {}
+        autonomy = parse_autonomy_level(state_vals.get("autonomy_level"))
+        max_tool_calls = int(state_vals.get("max_tool_calls") or DEFAULT_MAX_TOOL_CALLS)
+        include_tavily = state_vals.get("include_tavily", True)
+        run_id = state_vals.get("run_id") or uuid.uuid4().hex[:12]
+        pending_sub = state_vals.get("pending_subagent_interrupts") or {}
+
+    # Check if the orchestrator itself has paused LangGraph interrupts.
+    has_orch_interrupt = any(
+        getattr(t, "interrupts", None) for t in (snapshot.tasks or [])
+    )
+
+    # Route to sub-agent resume when explicitly targeted or when only a sub-agent is paused.
+    sub_ctx_id = target_context_id or (
+        next(iter(pending_sub.keys()), None) if (pending_sub and not has_orch_interrupt) else None
+    )
+
+    if sub_ctx_id and sub_ctx_id in pending_sub:
+        entry = pending_sub[sub_ctx_id]
+        domain = entry.get("domain", "general")
+        await event_bus.publish(
+            ResearchEvent(
+                thread_id=thread_id,
+                run_id=run_id,
+                source=f"subagent:{domain}",
+                event_type=EventType.HITL_RESOLVED,
+                message=f"Forwarding {len(decisions)} decision(s) to [{domain}] sub-agent",
+                data={"context_id": sub_ctx_id, "domain": domain},
+            )
+        )
+        sub_response = await invoke_a2a_subagent(
+            sub_question=entry.get("sub_question", ""),
+            domain=domain,
+            context_id=sub_ctx_id,
+            parent_thread_id=thread_id,
+            run_id=run_id,
+            autonomy_level=autonomy.value,
+            max_tool_calls=max_tool_calls,
+            include_tavily=include_tavily,
+            resume_decisions=decisions,
+        )
+
+        async with agent_context(autonomy_level=autonomy) as agent:
+            if sub_response.get("status") == "input_required":
+                await agent.aupdate_state(
+                    config,
+                    {
+                        "pending_subagent_interrupts": {
+                            sub_ctx_id: {
+                                **entry,
+                                "task_id": sub_response.get("task_id"),
+                                "interrupts": sub_response.get("interrupts", []),
+                            }
+                        }
+                    },
+                )
+                updated_snapshot = await agent.aget_state(config)
+                return await _finalize_response(
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    snapshot=updated_snapshot,
+                    collector=RunMetadataCollector(),
+                )
+
+            await event_bus.publish(
+                ResearchEvent(
+                    thread_id=thread_id,
+                    run_id=run_id,
+                    source="orchestrator",
+                    event_type=EventType.SYNTHESIZING,
+                    message=f"Synthesizing findings returned from [{domain}] sub-agent",
+                )
+            )
+            collector = await _ainvoke_with_retry(
+                agent,
+                {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": (
+                                f"The [{domain}] sub-agent (context_id={sub_ctx_id}) has completed "
+                                f"after human approval. Findings JSON:\n{json.dumps(sub_response)}\n\n"
+                                "Continue or synthesize the final cited report."
+                            ),
+                        }
+                    ],
+                    "pending_subagent_interrupts": {sub_ctx_id: None},
+                    "delegated_tasks": {
+                        sub_response.get("task_id", uuid.uuid4().hex): {
+                            "sub_question": entry.get("sub_question", ""),
+                            "domain": domain,
+                            "context_id": sub_ctx_id,
+                            "status": "completed",
+                            "confidence": sub_response.get("confidence", "low"),
+                        }
+                    },
+                },
+                config,
+            )
+            updated_snapshot = await agent.aget_state(config)
+            return await _finalize_response(
+                thread_id=thread_id,
+                run_id=run_id,
+                snapshot=updated_snapshot,
+                collector=collector,
+            )
+
+    # Otherwise resume the orchestrator's own HITL interrupt.
+    await event_bus.publish(
+        ResearchEvent(
+            thread_id=thread_id,
+            run_id=run_id,
+            source="orchestrator",
+            event_type=EventType.HITL_RESOLVED,
+            message=f"Resuming orchestrator with {len(decisions)} decision(s)",
+        )
+    )
+    async with agent_context(autonomy_level=autonomy) as agent:
         collector = await _ainvoke_with_retry(
             agent,
             Command(resume={"decisions": decisions}),
             config,
         )
-        snapshot = await agent.aget_state(config)
+        updated_snapshot = await agent.aget_state(config)
 
-    # Agent may pause at another HITL checkpoint
-    interrupts = _collect_interrupts(snapshot)
-    if interrupts:
-        return {"reply": None, "interrupted": True, "interrupts": interrupts, "metadata": collector.to_metadata()}
-
-    messages = snapshot.values.get("messages", [])
-    reply = _extract_content(messages[-1].content) if messages else ""
-    return {"reply": reply, "interrupted": False, "interrupts": [], "metadata": collector.to_metadata()}
+    return await _finalize_response(
+        thread_id=thread_id,
+        run_id=run_id,
+        snapshot=updated_snapshot,
+        collector=collector,
+    )
 
 
 def _strip_msg_metadata(msg) -> dict:
-    """Serialize a LangChain message via model_dump(), dropping provider metadata."""
     d = msg.model_dump()
     d.pop("response_metadata", None)
     d.pop("usage_metadata", None)
@@ -244,7 +451,6 @@ def _strip_msg_metadata(msg) -> dict:
 
 
 def _snapshot_to_dict(snapshot) -> dict[str, Any]:
-    """Serialize a LangGraph StateSnapshot to a plain dict."""
     values = dict(snapshot.values)
     if "messages" in values:
         values["messages"] = [_strip_msg_metadata(m) for m in values["messages"]]
@@ -263,7 +469,6 @@ def _snapshot_to_dict(snapshot) -> dict[str, Any]:
 
 
 async def get_thread_state(thread_id: str, checkpoint_id: str | None = None) -> dict[str, Any]:
-    """Return the latest state snapshot for a thread (or a specific checkpoint)."""
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
     if checkpoint_id:
         config["configurable"]["checkpoint_id"] = checkpoint_id
@@ -273,7 +478,6 @@ async def get_thread_state(thread_id: str, checkpoint_id: str | None = None) -> 
 
 
 async def get_thread_history(thread_id: str) -> list[dict[str, Any]]:
-    """Return the full chronological state history for a thread."""
     config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
     async with agent_context() as agent:
         history = []

@@ -1,4 +1,4 @@
-"""Simple Streamlit UI for testing the Deep Research Engine over HTTP.
+"""Streamlit UI for the Deep Research Engine (HTTP-only, decoupled from backend).
 
 Run from the repo root:
     uv run --extra ui streamlit run ui/app.py
@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import streamlit as st
@@ -16,6 +18,40 @@ import streamlit as st
 from client import OrchestratorClient, OrchestratorClientError
 
 DEFAULT_API_URL = os.getenv("ORCHESTRATOR_URL", "http://localhost:8000")
+
+FALLBACK_AUTONOMY_OPTIONS = [
+    {
+        "value": "supervised",
+        "label": "Supervised (Always Ask)",
+        "description": "Asks approval before every delegation and every sub-agent tool call.",
+    },
+    {
+        "value": "balanced",
+        "label": "Balanced (Default)",
+        "description": "Asks before delegating and before expensive/broad tools (extract/crawl).",
+    },
+    {
+        "value": "autonomous",
+        "label": "Autonomous (Auto-Proceed)",
+        "description": "Auto-approves within budget; pauses only for broad crawls.",
+    },
+]
+
+EVENT_ICONS: dict[str, str] = {
+    "run_started": "🚀",
+    "planning": "🧠",
+    "delegation_started": "📤",
+    "subagent_started": "🤖",
+    "tool_started": "🔧",
+    "tool_finished": "✅",
+    "tool_error": "⚠️",
+    "hitl_required": "🛑",
+    "hitl_resolved": "👍",
+    "subagent_completed": "📦",
+    "synthesizing": "📝",
+    "run_completed": "🏁",
+    "error": "❌",
+}
 
 st.set_page_config(page_title="Deep Research Engine", page_icon="🔎", layout="wide")
 
@@ -25,6 +61,7 @@ def _reset_session() -> None:
     st.session_state["messages"] = []
     st.session_state["pending_interrupts"] = []
     st.session_state["last_metadata"] = None
+    st.session_state["events"] = []
     st.session_state.pop("inspected_state", None)
     st.session_state.pop("inspected_history", None)
 
@@ -35,6 +72,82 @@ def _init_session_state() -> None:
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("pending_interrupts", [])
     st.session_state.setdefault("last_metadata", None)
+    st.session_state.setdefault("events", [])
+    st.session_state.setdefault("autonomy_level", "balanced")
+    st.session_state.setdefault("max_tool_calls", 4)
+    st.session_state.setdefault("include_tavily", True)
+
+
+def _format_event(ev: dict[str, Any]) -> str:
+    ev_type = ev.get("event_type", "event")
+    icon = EVENT_ICONS.get(ev_type, "•")
+    source = ev.get("source", "orchestrator")
+    msg = ev.get("message") or ev_type
+    return f"{icon} **`[{source}]`** {msg}"
+
+
+def _run_with_live_events(
+    client: OrchestratorClient,
+    thread_id: str,
+    label: str,
+    fn,
+) -> dict[str, Any] | None:
+    """Execute a blocking orchestrator call while rendering progressive events live."""
+    seen_ids: set[str] = {
+        e.get("event_id", "") for e in st.session_state.get("events", [])
+    }
+    collected: list[dict[str, Any]] = list(st.session_state.get("events", []))
+
+    with st.status(label, expanded=True) as status:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(fn)
+            while not future.done():
+                try:
+                    latest = client.get_events(thread_id, limit=100)
+                    for ev in latest:
+                        eid = ev.get("event_id", "")
+                        if eid and eid not in seen_ids:
+                            seen_ids.add(eid)
+                            collected.append(ev)
+                            st.markdown(_format_event(ev))
+                except OrchestratorClientError:
+                    pass
+                time.sleep(0.35)
+
+            # Final drain after completion so the last event always renders.
+            try:
+                latest = client.get_events(thread_id, limit=100)
+                for ev in latest:
+                    eid = ev.get("event_id", "")
+                    if eid and eid not in seen_ids:
+                        seen_ids.add(eid)
+                        collected.append(ev)
+                        st.markdown(_format_event(ev))
+            except OrchestratorClientError:
+                pass
+
+            try:
+                resp = future.result()
+            except OrchestratorClientError as exc:
+                status.update(label="Request failed", state="error", expanded=True)
+                st.error(str(exc))
+                st.session_state["events"] = collected
+                return None
+
+        st.session_state["events"] = collected
+        if resp.get("interrupted"):
+            status.update(label="Paused — awaiting human approval", state="running", expanded=True)
+        else:
+            status.update(label="Completed", state="complete", expanded=False)
+        return resp
+
+
+def _render_event_timeline(events: list[dict[str, Any]]) -> None:
+    if not events:
+        return
+    with st.expander(f"Event Timeline ({len(events)} events)", expanded=False):
+        for ev in events:
+            st.markdown(_format_event(ev))
 
 
 def _render_metadata(metadata: dict[str, Any] | None) -> None:
@@ -69,13 +182,34 @@ def _render_hitl_panel(client: OrchestratorClient, thread_id: str) -> None:
     if not interrupts:
         return
 
-    st.warning("Human-in-the-Loop approval required before continuing.")
+    # Group decisions by target (first interrupt source; orchestrator vs sub-agent context_id).
+    target_source = interrupts[0].get("source", "orchestrator")
+    target_context_id = interrupts[0].get("context_id")
+    badge = (
+        f"Sub-Agent (`{target_source}`, context=`{target_context_id}`)"
+        if target_source != "orchestrator"
+        else "Orchestrator"
+    )
+    st.warning(f"🛑 Human-in-the-Loop approval required — **{badge}**")
+
+    # Show only interrupts belonging to the active target so decisions map 1:1 cleanly.
+    active_interrupts = [
+        i
+        for i in interrupts
+        if i.get("source", "orchestrator") == target_source
+        and i.get("context_id") == target_context_id
+    ]
+    if len(interrupts) > len(active_interrupts):
+        st.caption(
+            f"{len(interrupts) - len(active_interrupts)} additional interrupt(s) queued after this approval."
+        )
+
     decisions: list[dict[str, Any]] = []
     parse_error = False
 
-    with st.form(key=f"hitl-form-{thread_id}"):
+    with st.form(key=f"hitl-form-{thread_id}-{target_source}-{target_context_id}"):
         idx = 0
-        for intr in interrupts:
+        for intr in active_interrupts:
             value = intr.get("value") or {}
             action_requests = value.get("action_requests") or []
             review_configs = value.get("review_configs") or []
@@ -96,14 +230,14 @@ def _render_hitl_panel(client: OrchestratorClient, thread_id: str) -> None:
                     f"Decision for `{name}`",
                     options=allowed,
                     horizontal=True,
-                    key=f"hitl-choice-{thread_id}-{idx}",
+                    key=f"hitl-choice-{thread_id}-{target_context_id}-{idx}",
                 )
 
                 if choice == "edit":
                     edited_text = st.text_area(
                         f"Edited JSON args for `{name}`",
                         value=json.dumps(args, indent=2),
-                        key=f"hitl-args-{thread_id}-{idx}",
+                        key=f"hitl-args-{thread_id}-{target_context_id}-{idx}",
                     )
                     try:
                         edited_args = json.loads(edited_text)
@@ -119,7 +253,7 @@ def _render_hitl_panel(client: OrchestratorClient, thread_id: str) -> None:
                 elif choice == "reject":
                     reason = st.text_input(
                         f"Rejection reason for `{name}` (optional)",
-                        key=f"hitl-reason-{thread_id}-{idx}",
+                        key=f"hitl-reason-{thread_id}-{target_context_id}-{idx}",
                     )
                     decisions.append({"type": "reject", "message": reason or None})
                 else:
@@ -131,12 +265,18 @@ def _render_hitl_panel(client: OrchestratorClient, thread_id: str) -> None:
         submitted = st.form_submit_button("Submit Decisions", type="primary")
 
     if submitted and not parse_error:
-        with st.spinner("Resuming agent..."):
-            try:
-                resp = client.resume(thread_id=thread_id, decisions=decisions)
-            except OrchestratorClientError as exc:
-                st.error(str(exc))
-                return
+        resp = _run_with_live_events(
+            client,
+            thread_id,
+            f"Resuming {badge}...",
+            lambda: client.resume(
+                thread_id=thread_id,
+                decisions=decisions,
+                context_id=target_context_id,
+            ),
+        )
+        if resp is None:
+            return
         _apply_agent_response(resp)
         st.rerun()
 
@@ -149,6 +289,18 @@ def main() -> None:
         api_url = st.text_input("Orchestrator URL", key="api_url")
         client = OrchestratorClient(base_url=api_url)
 
+        policy: dict[str, Any] = {}
+        try:
+            policy = client.get_policy()
+            kafka_ok = policy.get("kafka_connected", False)
+            topic = policy.get("kafka_topic", "research.events")
+            if kafka_ok:
+                st.caption(f"🟢 Kafka connected (`{topic}`)")
+            else:
+                st.caption("🟡 Kafka offline — in-memory event fallback")
+        except OrchestratorClientError:
+            st.caption("🔴 Orchestrator unreachable")
+
         if st.button("Check Backend Health", use_container_width=True):
             try:
                 health = client.health()
@@ -157,12 +309,41 @@ def main() -> None:
                 st.error(str(exc))
 
         st.divider()
+        st.subheader("Autonomy & Budget")
+        options = policy.get("autonomy_levels") or FALLBACK_AUTONOMY_OPTIONS
+        values = [o["value"] for o in options]
+        labels = {o["value"]: o["label"] for o in options}
+        descs = {o["value"]: o["description"] for o in options}
+
+        if st.session_state["autonomy_level"] not in values:
+            st.session_state["autonomy_level"] = values[0]
+
+        autonomy_level = st.selectbox(
+            "Autonomy Level",
+            options=values,
+            format_func=lambda v: labels.get(v, v),
+            key="autonomy_level",
+        )
+        st.caption(descs.get(autonomy_level, ""))
+        max_tool_calls = st.slider(
+            "Sub-Agent Tool Budget",
+            min_value=1,
+            max_value=20,
+            key="max_tool_calls",
+        )
+        include_tavily = st.toggle(
+            "Allow paid Tavily web search",
+            key="include_tavily",
+        )
+
+        st.divider()
         thread_id = st.text_input("Session Thread ID", key="thread_id")
         col1, col2 = st.columns(2)
         col1.button("New Session", on_click=_reset_session, use_container_width=True)
         if col2.button("Sync Interrupts", use_container_width=True):
             try:
                 st.session_state["pending_interrupts"] = client.get_interrupts(thread_id)
+                st.session_state["events"] = client.get_events(thread_id)
                 st.rerun()
             except OrchestratorClientError as exc:
                 st.error(str(exc))
@@ -186,6 +367,7 @@ def main() -> None:
             st.markdown(msg["content"])
 
     _render_hitl_panel(client, thread_id)
+    _render_event_timeline(st.session_state.get("events", []))
     _render_metadata(st.session_state.get("last_metadata"))
 
     prompt = st.chat_input(
@@ -196,12 +378,20 @@ def main() -> None:
         st.session_state["messages"].append({"role": "user", "content": prompt})
         with st.chat_message("user"):
             st.markdown(prompt)
-        with st.spinner("Researching..."):
-            try:
-                resp = client.chat(message=prompt, thread_id=thread_id)
-            except OrchestratorClientError as exc:
-                st.error(str(exc))
-                return
+        resp = _run_with_live_events(
+            client,
+            thread_id,
+            "Researching...",
+            lambda: client.chat(
+                message=prompt,
+                thread_id=thread_id,
+                autonomy_level=autonomy_level,
+                max_tool_calls=max_tool_calls,
+                include_tavily=include_tavily,
+            ),
+        )
+        if resp is None:
+            return
         _apply_agent_response(resp)
         st.rerun()
 

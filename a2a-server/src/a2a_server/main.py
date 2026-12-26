@@ -16,6 +16,7 @@ from a2a_server.agent import close_agent
 from a2a_server.agent_executor import ResearchAgentExecutor
 from a2a_server.checkpointer import close_checkpointer
 from a2a_server.config import settings
+from a2a_server.events import event_publisher
 
 # --- A2A Agent Card ---
 research_skill = AgentSkill(
@@ -54,9 +55,11 @@ handler = DefaultRequestHandler(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await event_publisher.start()
     yield
     await close_agent()
     await close_checkpointer()
+    await event_publisher.stop()
 
 
 app = FastAPI(lifespan=lifespan)

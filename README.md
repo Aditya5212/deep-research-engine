@@ -11,14 +11,20 @@ Multi-service research system built around **three servers**:
 ## Architecture
 
 ```
-User / UI
-  ↓
-Main Orchestrator (FastAPI, :8000)
-  ├── direct MCP tools (tavily_search/extract/crawl/map)
-  └── delegate_research_task → A2A Server (domain agent)
-                                   └── uses MCP Server for Tavily tools
-MCP Server (FastMCP, :8001)
+User / Streamlit UI (:8501)
+  │  POST /chat, /resume   ▲  SSE /stream
+  ▼                        │
+Main Orchestrator (FastAPI, :8000) ──► Apache Kafka (:9092, topic: research.events)
+  │  Plans · Autonomy · Dual HITL · Synthesizes        ▲
+  │  (NO direct MCP tools)                             │
+  └── delegate_research_task (A2A 1.0)                 │
+         ▼                                             │
+      A2A Sub-Agent Server (:8002) ────────────────────┘
+         └── Domain routing + ToolBudget + HITL
+         └── MCP Streamable HTTP ──► MCP Server (FastMCP 4, :8001/mcp)
 ```
+
+> **Checkpoint 1 (Phase A/C):** MCP tools are now wired **only** to A2A sub-agents. The orchestrator enforces **Autonomy Levels** (`supervised` / `balanced` / `autonomous`), **tool budgets**, **two-tier HITL** (orchestrator + sub-agent `input_required`), and **Kafka-backed SSE streaming** (`GET /research/session/{thread_id}/stream`). See [AGENTS.md](AGENTS.md) for architecture invariants and checkpoint history.
 
 ## Why this architecture
 
@@ -151,8 +157,13 @@ See the full tool reference and examples in [mcp-server/README.md](mcp-server/RE
 
 - `GET /` — welcome message
 - `GET /health` — health check
-- `POST /research/chat` — main chat endpoint
-- `POST /research/session/{thread_id}/resume` — HITL resume
+- `GET /research/policy` — autonomy levels, defaults, and Kafka status
+- `POST /research/chat` — main chat endpoint (`autonomy_level`, `max_tool_calls`, `include_tavily`)
+- `GET /research/session/{thread_id}/stream` — live SSE event stream (Kafka-backed with in-memory fallback)
+- `GET /research/session/{thread_id}/events` — recent structured progress events (polling)
+- `GET /research/session/{thread_id}/interrupts` — pending orchestrator + sub-agent HITL interrupts
+- `POST /research/session/{thread_id}/resume` — unified HITL resume (orchestrator or sub-agent)
+- `GET /research/session/{thread_id}/state` — state snapshot
 - `GET /research/session/{thread_id}/history` — state history
 
 Full API docs at `http://localhost:8000/docs`.

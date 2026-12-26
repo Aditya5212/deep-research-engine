@@ -5,6 +5,8 @@ Keeps the Streamlit UI completely decoupled from backend services and packages.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -48,21 +50,67 @@ class OrchestratorClient:
     def health(self) -> dict[str, Any]:
         return self._request("GET", "/health")
 
-    def chat(self, message: str, thread_id: str) -> dict[str, Any]:
+    def get_policy(self) -> dict[str, Any]:
+        return self._request("GET", "/research/policy")
+
+    def chat(
+        self,
+        message: str,
+        thread_id: str,
+        *,
+        autonomy_level: str = "balanced",
+        max_tool_calls: int = 8,
+        include_tavily: bool = True,
+    ) -> dict[str, Any]:
         return self._request(
             "POST",
             "/research/chat",
-            json={"message": message, "thread_id": thread_id},
+            json={
+                "message": message,
+                "thread_id": thread_id,
+                "autonomy_level": autonomy_level,
+                "max_tool_calls": max_tool_calls,
+                "include_tavily": include_tavily,
+            },
         )
+
+    def get_events(self, thread_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        return self._request(
+            "GET",
+            f"/research/session/{thread_id}/events",
+            params={"limit": limit},
+        )
+
+    def stream_events(self, thread_id: str, *, replay: bool = True) -> Iterator[dict[str, Any]]:
+        """Yield parsed SSE events from GET /research/session/{thread_id}/stream."""
+        url = f"{self.base_url}/research/session/{thread_id}/stream"
+        try:
+            with httpx.Client(timeout=None) as client:
+                with client.stream("GET", url, params={"replay": str(replay).lower()}) as resp:
+                    resp.raise_for_status()
+                    for line in resp.iter_lines():
+                        if line.startswith("data: "):
+                            yield json.loads(line[6:])
+        except httpx.HTTPError as exc:
+            raise OrchestratorClientError(f"SSE stream error: {exc}") from exc
 
     def get_interrupts(self, thread_id: str) -> list[dict[str, Any]]:
         return self._request("GET", f"/research/session/{thread_id}/interrupts")
 
-    def resume(self, thread_id: str, decisions: list[dict[str, Any]]) -> dict[str, Any]:
+    def resume(
+        self,
+        thread_id: str,
+        decisions: list[dict[str, Any]],
+        *,
+        context_id: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"decisions": decisions}
+        if context_id:
+            payload["context_id"] = context_id
         return self._request(
             "POST",
             f"/research/session/{thread_id}/resume",
-            json={"decisions": decisions},
+            json=payload,
         )
 
     def get_state(self, thread_id: str) -> dict[str, Any]:

@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from src.core.events import event_bus
 from src.research.agent import close_agent
 from src.research.checkpointer import close_checkpointer
 from src.research.controller import router as research_router
@@ -9,9 +10,11 @@ from src.research.controller import router as research_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await event_bus.start()
     yield
     await close_agent()
     await close_checkpointer()
+    await event_bus.stop()
 
 
 app = FastAPI(lifespan=lifespan)

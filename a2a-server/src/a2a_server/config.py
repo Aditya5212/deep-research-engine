@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # Standalone MCP server URL
     mcp_server_url: str = "http://localhost:8001/mcp"
 
+    # Kafka event streaming
+    kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_events_topic: str = "research.events"
+
     # Server
     host: str = "0.0.0.0"
     port: int = 8002
