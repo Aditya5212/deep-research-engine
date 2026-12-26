@@ -4,7 +4,7 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 ## Architecture Invariants
 
-1. **Sub-agent-only MCP**: External knowledge MCP tools (`arXiv`, `GitHub`, `SEC EDGAR`, `Tavily`) are wired **exclusively** to `a2a-server` domain sub-agents. The main orchestrator (`src/research/`) must **never** connect directly to MCP tools — it only plans, delegates via `delegate_research_task`, enforces autonomy/budgets, surfaces HITL interrupts, and synthesizes cited reports.
+1. **Sub-agent-only MCP**: External knowledge MCP tools (`arXiv`, `GitHub`, `SEC EDGAR`, `PyPI & npm`, `Hacker News`, `OSV / CVE`, `Tavily`) are wired **exclusively** to `a2a-server` domain sub-agents. The main orchestrator (`src/research/`) must **never** connect directly to MCP tools — it only plans, delegates via `delegate_research_task`, enforces autonomy/budgets, surfaces HITL interrupts, and synthesizes cited reports.
 2. **Two-tier HITL & Autonomy Levels**: Both orchestrator and sub-agents enforce `AutonomyLevel` (`supervised` | `balanced` | `autonomous`):
    - `supervised`: HITL before every delegation and every sub-agent tool call.
    - `balanced` *(default)*: HITL before orchestrator delegation and before expensive/broad sub-agent tools (`tavily_extract`, `tavily_crawl`, `tavily_research`). Free knowledge MCPs and `tavily_search` auto-run within budget.
@@ -28,10 +28,17 @@ Living guide for humans and coding agents working on this repository. Updated at
 | A2A sub-agent | `a2a-server/src/a2a_server/` | Domain agents, `MCPPluginManager`, `ToolBudgetAndEventMiddleware`, sub-agent HITL, Kafka publisher |
 | MCP plugin server | `mcp-server/` | FastMCP 4 plugins: `/arxiv/mcp`, `/github/mcp`, `/sec/mcp`, `/packages/mcp`, `/hn/mcp`, `/osv/mcp`, `/tavily/mcp`, legacy `/mcp`, `/plugins` manifest |
 | UI | `ui/` | Isolated pure-Python Streamlit HTTP client with live Kafka event timeline, MCP plugin toggles, Source Cards & `.md` export (`uv run --extra ui streamlit run ui/app.py`) |
+| Blueprint docs | `docs/` | `architecture.md` (Mermaid diagrams across MCP/A2A/Kafka/HITL), `labs.md` (4 runnable hands-on labs) |
+| Eval harness & tests | `evals/`, `tests/` | Zero-credit offline policy/citation/cost/schema evaluation harness (`python -m evals.runner`) and 28 unit/contract-drift tests |
 
 ## Checkpoint Log
 
-- **[Checkpoint 5 (complete) — Kafka Resiliency: Step 3 Schema Registry]** *(2026-12-27)*
+- **[Checkpoint 6 — Phase 3 Blueprint Docs, Labs & Zero-Credit Eval Harness]** *(2026-12-27, commit `9bd2d7f`)*
+  - Added [docs/architecture.md](docs/architecture.md) (Mermaid topology + sequence diagrams for MCP, A2A 1.0, Kafka resiliency, and two-tier HITL) and [docs/labs.md](docs/labs.md) (4 runnable hands-on labs).
+  - Added zero-credit offline evaluation harness in `evals/` (`schemas.py`, `evaluators.py`, `cases.json`, `runner.py`, `README.md`) verifying policy matrix, citation density/domains, budgets/costs, and Kafka event schema/duplication integrity. Verified with 28 unit tests (`tests/test_eval_harness.py` + Kafka suites).
+  - Decided to skip optional `web/` Next.js frontend and focus `README.md` strictly on the built A2A + MCP + Kafka architecture, Mermaid data-flow graph, and community contribution ideas.
+
+- **[Checkpoint 5 (complete) — Kafka Resiliency: Step 3 Schema Registry]** *(2026-12-27, commit `f8bfdd9`)*
   - Added embedded versioned `EventSchemaRegistry` in `src/core/schemas.py` with canonical JSON Schema generation, deterministic SHA-256 `schema_id` fingerprints, backward-compatibility checks, and `UnsupportedSchemaVersionError` / `SchemaCompatibilityError`.
   - Added `schema_version` (`"1.0"`) to `ResearchEvent`, `DeadLetterEvent`, and A2A `SubagentEventPublisher.emit()` (with pre-publish `KNOWN_EVENT_TYPES` and `dict` validation + DLQ capture).
   - Wired registry validation into `ResearchEventBus._handle_raw_message()` (legacy unversioned events default to `"1.0"`; unknown versions route to `research.events.dlq`).
@@ -51,7 +58,7 @@ Living guide for humans and coding agents working on this repository. Updated at
   - Added `GET /research/dlq`, A2A `GET /events/dlq`, and DLQ status fields on `GET /research/policy` and A2A `GET /health`. Verified with 7 unit tests in `tests/test_kafka_dlq.py`.
   - *Next:* Step 2 (idempotent consumers) → Step 3 (schema versioning / contract registry) → Phase 3 blueprint.
 
-- **[Checkpoint 4 — Phase 2 Technical Due Diligence Vertical]** *(2026-12-26)*
+- **[Checkpoint 4 — Phase 2 Technical Due Diligence Vertical]** *(2026-12-26, commit `0c42478`)*
   - Added 3 free, keyless, read-only MCP plugins inside `mcp-server/src/tools/`: `packages_tools.py` (`/packages/mcp`: `pypi_get_package`, `npm_get_package`, `npm_search_packages`), `hackernews_tools.py` (`/hn/mcp`: `hn_search_stories`, `hn_get_comments`), and `osv_tools.py` (`/osv/mcp`: `osv_check_package`, `osv_get_vulnerability`).
   - Wired all 7 new tools into `FREE_KNOWLEDGE_TOOLS`, `DOMAIN_TOOL_ALLOWLIST["tech"]`, `MCPPluginManager`, `tech` sub-agent prompt, and `ui/reports.py` Source Card badges (`PyPI`, `npm`, `Hacker News`, `OSV / CVE`).
 
