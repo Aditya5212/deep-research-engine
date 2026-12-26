@@ -24,7 +24,7 @@ Main Orchestrator (FastAPI, :8000) ──► Apache Kafka (:9092, topic: researc
          └── MCP Streamable HTTP ──► MCP Server (FastMCP 4, :8001/mcp)
 ```
 
-> **Checkpoint 1 (Phase A/C):** MCP tools are now wired **only** to A2A sub-agents. The orchestrator enforces **Autonomy Levels** (`supervised` / `balanced` / `autonomous`), **tool budgets**, **two-tier HITL** (orchestrator + sub-agent `input_required`), and **Kafka-backed SSE streaming** (`GET /research/session/{thread_id}/stream`). See [AGENTS.md](AGENTS.md) for architecture invariants and checkpoint history.
+> **Checkpoint 1 (Phase A/C):** MCP tools are now wired **only** to A2A sub-agents. The orchestrator enforces **Autonomy Levels** (`supervised` / `balanced` / `autonomous`), **tool budgets**, **two-tier HITL** (orchestrator + sub-agent `input_required`), and **Kafka-backed SSE streaming** (`GET /research/session/{thread_id}/stream`). See [AGENTS.md](AGENTS.md) for architecture invariants and [ROADMAP.md](ROADMAP.md) for the product and open-source learning roadmap.
 
 ## Why this architecture
 

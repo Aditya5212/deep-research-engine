@@ -16,6 +16,7 @@ from typing import Any
 import streamlit as st
 
 from client import OrchestratorClient, OrchestratorClientError
+from reports import build_markdown_export, extract_sources, make_report_filename
 
 DEFAULT_API_URL = os.getenv("ORCHESTRATOR_URL", "http://localhost:8000")
 
@@ -62,6 +63,7 @@ def _reset_session() -> None:
     st.session_state["pending_interrupts"] = []
     st.session_state["last_metadata"] = None
     st.session_state["events"] = []
+    st.session_state.pop("active_session_title", None)
     st.session_state.pop("inspected_state", None)
     st.session_state.pop("inspected_history", None)
 
@@ -87,10 +89,11 @@ def _extract_chat_messages(raw_messages: list[dict[str, Any]]) -> list[dict[str,
     return bubbles
 
 
-def _load_session_callback(api_url: str, target_thread_id: str) -> None:
+def _load_session_callback(api_url: str, target_thread_id: str, title: str = "") -> None:
     """Switch active session and hydrate messages, interrupts, and events before widgets render."""
     client = OrchestratorClient(base_url=api_url)
     st.session_state["thread_id"] = target_thread_id
+    st.session_state["active_session_title"] = title or target_thread_id
     st.session_state["last_metadata"] = None
     st.session_state.pop("inspected_state", None)
     st.session_state.pop("inspected_history", None)
@@ -131,7 +134,7 @@ def _render_previous_sessions(client: OrchestratorClient, api_url: str, current_
             key=f"load-session-{tid}",
             help=f"{tid} · {count} messages · {s.get('updated_at') or ''}",
             on_click=_load_session_callback,
-            args=(api_url, tid),
+            args=(api_url, tid, title),
             use_container_width=True,
             disabled=(tid == current_tid),
         )
@@ -211,6 +214,49 @@ def _run_with_live_events(
         else:
             status.update(label="Completed", state="complete", expanded=False)
         return resp
+
+
+def _render_report_actions(
+    content: str,
+    *,
+    msg_index: int,
+    thread_id: str,
+    session_title: str | None,
+    autonomy_level: str,
+    max_tool_calls: int,
+    metadata: dict[str, Any] | None,
+    events: list[dict[str, Any]] | None,
+) -> None:
+    """Render clickable source cards and a one-click Markdown (.md) report download."""
+    sources = extract_sources(content)
+    if not sources and len(content) < 200:
+        return
+
+    if sources:
+        with st.expander(f"Source Cards ({len(sources)})", expanded=False):
+            cols = st.columns(2)
+            for idx, src in enumerate(sources):
+                with cols[idx % 2]:
+                    with st.container(border=True):
+                        st.caption(src["badge"])
+                        st.markdown(f"[{src['title']}]({src['url']})")
+
+    md_bytes = build_markdown_export(
+        report_body=content,
+        thread_id=thread_id,
+        session_title=session_title,
+        autonomy_level=autonomy_level,
+        max_tool_calls=max_tool_calls,
+        metadata=metadata,
+        events=events,
+    ).encode("utf-8")
+    st.download_button(
+        label="Download Report (.md)",
+        data=md_bytes,
+        file_name=make_report_filename(session_title, thread_id),
+        mime="text/markdown",
+        key=f"download-md-{thread_id}-{msg_index}",
+    )
 
 
 def _render_event_timeline(events: list[dict[str, Any]]) -> None:
@@ -498,9 +544,35 @@ def main() -> None:
 
     st.header("Deep Research Chat")
 
-    for msg in st.session_state["messages"]:
+    messages = st.session_state["messages"]
+    last_assistant_idx = max(
+        (i for i, m in enumerate(messages) if m["role"] == "assistant"),
+        default=-1,
+    )
+    active_title = st.session_state.get("active_session_title")
+
+    for i, msg in enumerate(messages):
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
+            if msg["role"] == "assistant":
+                _render_report_actions(
+                    msg["content"],
+                    msg_index=i,
+                    thread_id=thread_id,
+                    session_title=active_title,
+                    autonomy_level=autonomy_level,
+                    max_tool_calls=max_tool_calls,
+                    metadata=(
+                        st.session_state.get("last_metadata")
+                        if i == last_assistant_idx
+                        else None
+                    ),
+                    events=(
+                        st.session_state.get("events", [])
+                        if i == last_assistant_idx
+                        else None
+                    ),
+                )
 
     _render_hitl_panel(client, thread_id)
     _render_event_timeline(st.session_state.get("events", []))

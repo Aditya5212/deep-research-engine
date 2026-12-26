@@ -31,7 +31,11 @@ Living guide for humans and coding agents working on this repository. Updated at
 
 ## Checkpoint Log
 
-- **[Checkpoint 2.1 — Session History & Single Launcher]** *(2026-12-26)*
+- **[Checkpoint 3 — ROADMAP.md, Source Cards & Markdown Export]** *(2026-12-26)*
+  - Added [ROADMAP.md](ROADMAP.md) defining the two-track vision: **Track 1** (usable research app with verifiable report deliverables) and **Track 2** (open-source multi-agent reference blueprint + vertical/eval expansion paths).
+  - Added `ui/reports.py` (`classify_source`, `extract_sources`, `build_markdown_export`, `make_report_filename`) and wired **Source Cards** + one-click **Download Report (`.md`)** into `ui/app.py` (including metadata, extracted numbered sources, and execution event trace).
+
+- **[Checkpoint 2.1 — Session History & Single Launcher]** *(2026-12-26, commit `b3abd23`)*
   - Added `GET /research/sessions` (parameterized query against Postgres `checkpoints` left-joined with `session_titles`, filtering out internal A2A sub-agent threads) and **Previous Sessions** sidebar browser in `ui/app.py` (restores chat history, interrupts, and events via `on_click` callback).
   - Added dedicated lightweight LLM session naming (`generate_session_title` in `src/research/service.py` running concurrently on each session's first prompt and persisted in Postgres `session_titles`, plus `POST /research/session/{thread_id}/title` for on-demand/backfill naming).
   - Added `start_all.py` to launch all 4 services in dependency order with prefixed logs and graceful `Ctrl+C` teardown (`--with-docker`, `--no-ui`).
