@@ -53,12 +53,11 @@ class ToolLoggingMiddleware(AgentMiddleware):
 async def get_researcher_agent(domain: str = "general"):
     """Build a LangChain v1 researcher agent for a given domain."""
     model = ChatOpenAI(
-        model="moonshotai/kimi-k2-instruct",
-        api_key=settings.nvidia_api_key or None,
-        base_url="https://integrate.api.nvidia.com/v1",
-        temperature=0.6,
-        top_p=0.9,
-        max_completion_tokens=16384,
+        model=settings.deepseek_model,
+        api_key=settings.deepseek_api_key or None,
+        base_url=settings.deepseek_base_url,
+        temperature=0.5,
+        max_tokens=settings.deepseek_max_tokens,
     )
 
     system_prompt = f"""{DOMAIN_PROMPTS.get(domain, DOMAIN_PROMPTS["general"])}

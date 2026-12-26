@@ -136,12 +136,11 @@ async def _build_agent(checkpointer):
     # )
 
     chat_model = ChatOpenAI(
-        model="moonshotai/kimi-k2-instruct",
-        api_key=os.getenv("NVIDIA_API_KEY"),
-        base_url="https://integrate.api.nvidia.com/v1",
-        temperature=0.6,
-        top_p=0.9,
-        max_completion_tokens=16384,
+        model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash"),
+        api_key=os.getenv("DEEPSEEK_API_KEY") or None,
+        base_url=os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
+        temperature=0.5,
+        max_tokens=int(os.getenv("DEEPSEEK_MAX_TOKENS", "8192")),
     )
 
     # HTTP MCP adapter (native langchain.mcp backed by FastMCP 4) — connects to

@@ -13,8 +13,17 @@ class Settings(BaseSettings):
     # Google / Gemini
     google_api_key: str = ""
 
-    # NVIDIA NIM
+    # DeepSeek API (active model)
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-flash"
+    deepseek_api_key: str = ""
+    deepseek_max_tokens: int = 8192
+
+    # NVIDIA NIM (optional / legacy)
+    nvidia_qwen_api_key: str = ""
     nvidia_api_key: str = ""
+    nvidia_model: str = "qwen/qwen4-35b-a3b"
+    nvidia_max_completion_tokens: int = 1024
 
     # Tavily (passed through to MCP server)
     tavily_api_key: str = ""
